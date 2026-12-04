@@ -121,14 +121,22 @@ main { padding: 24px 28px 36px; }
 .shaft-node strong, .shaft-node small { display: block; white-space: nowrap; }
 .shaft-node strong { font-size: 13px; }
 .shaft-node small { color: var(--green); font-size: 11px; }
+.shaft-node .task-label { display: block; margin-top: 3px; color: var(--ink-2); font-size: 10px; white-space: nowrap; }
 .flow-arrow { position: absolute; bottom: calc(1px + var(--flow-index) * 10px); left: 50%; display: none; color: var(--hydraulic); font-style: normal; font-size: 13px; font-weight: 900; line-height: 1; }
-.shaft-node.lifting .hydraulic-cylinder { border-color: var(--hydraulic); background: #e9f8f8; box-shadow: 0 0 10px rgba(35,166,168,.3); }
-.shaft-node.lifting .flow-arrow { display: block; animation: hydraulic-rise .78s ease-in-out infinite; animation-delay: calc(var(--flow-index) * -.19s); }
-.shaft-node.lifting small { color: var(--hydraulic); font-weight: 700; }
+.shaft-node.lifting .hydraulic-cylinder, .shaft-node.lowering .hydraulic-cylinder { border-color: var(--hydraulic); background: #e9f8f8; box-shadow: 0 0 10px rgba(35,166,168,.3); }
+.shaft-node.lifting .flow-arrow, .shaft-node.lowering .flow-arrow { display: block; animation: hydraulic-rise .78s ease-in-out infinite; animation-delay: calc(var(--flow-index) * -.19s); }
+.shaft-node.lowering .flow-arrow { animation-name: hydraulic-fall; }
+.shaft-node.lifting small, .shaft-node.lowering small { color: var(--hydraulic); font-weight: 700; }
+.shaft-node.fault small { color: #a62f2f; font-weight: 700; }
 @keyframes hydraulic-rise {
     0% { transform: translate(-50%, 7px); opacity: .2; }
     50% { opacity: 1; }
     100% { transform: translate(-50%, -7px); opacity: .2; }
+}
+@keyframes hydraulic-fall {
+    0% { transform: translate(-50%, -7px); opacity: .2; }
+    50% { opacity: 1; }
+    100% { transform: translate(-50%, 7px); opacity: .2; }
 }
 .pipeline { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px 16px; font-size: 11px; color: var(--muted); }
 .pipeline i { width: 34px; height: 2px; background: var(--hydraulic); }
@@ -153,8 +161,15 @@ main { padding: 24px 28px 36px; }
 .target-input small { position: absolute; right: 10px; color: var(--muted); font-weight: 400; }
 .target-save-row > button { min-width: 82px; }
 .manual-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
-.auto-control-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.auto-control-actions { display: grid; gap: 8px; }
 .lifecycle-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-top: 8px; }
+.global-operation { display: grid; gap: 10px; margin: 12px 16px 0; padding: 13px 16px; border: 1px solid var(--line); border-left: 4px solid var(--hydraulic); background: #f8fafb; }
+.global-operation strong { margin-left: 10px; font-size: 15px; }
+.global-operation p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
+.global-operation-tag { padding: 3px 7px; color: var(--sea); border: 1px solid var(--hydraulic); font-size: 11px; }
+.global-operation > button { width: 100%; }
+.global-operation-controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
+.global-operation-warning { margin: 18px 0 0; line-height: 1.7; }
 .action-button, .stop-button { min-height: 48px; padding: 0 8px; }
 .stop-button.is-off { color: #a62f2f; background: #fff; }
 .ghost.zeroed { color: #fff; background: var(--green); border-color: var(--green); }
@@ -320,6 +335,7 @@ main { padding: 24px 28px 36px; }
 .user-dialog { width: min(560px, calc(100vw - 40px)); padding: 0; color: var(--ink); border: 1px solid var(--line); border-top: 5px solid var(--hydraulic); box-shadow: 0 28px 80px rgba(16, 42, 67, .28); }
 .user-dialog::backdrop { background: rgba(16, 42, 67, .58); }
 .user-dialog form { padding: 22px; }
+.user-dialog .dialog-content { padding: 22px; }
 .dialog-head { display: flex; align-items: flex-start; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid var(--line-soft); }
 .dialog-head p, .dialog-head h2 { margin: 0; }
 .dialog-head p { margin-bottom: 4px; color: var(--sea); font-size: 12px; font-weight: 700; }
@@ -373,5 +389,5 @@ main { padding: 24px 28px 36px; }
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
-    .shaft-node.lifting .flow-arrow { animation: none; opacity: 1; transform: translateX(-50%); }
+    .shaft-node.lifting .flow-arrow, .shaft-node.lowering .flow-arrow { animation: none; opacity: 1; transform: translateX(-50%); }
 }

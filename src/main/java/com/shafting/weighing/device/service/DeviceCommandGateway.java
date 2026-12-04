@@ -2,6 +2,7 @@ package com.shafting.weighing.device.service;
 
 import com.shafting.weighing.control.dto.ControlDto;
 import com.shafting.weighing.device.config.PlcProperties;
+import com.shafting.weighing.device.dto.PlcBatchDto;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
@@ -60,7 +61,12 @@ public class DeviceCommandGateway {
 
     /** 向当前 PLC 已选通道发送手动启动命令。 */
     public void sendManualStart(String pointCode) {
-        pulseAction(PlcPointCatalog.Control.START, 1);
+        pulseAction(PlcPointCatalog.Control.START, ControlDto.PlcTaskType.NONE, ControlDto.PlcRunState.READY);
+    }
+
+    /** 自动模式复用同一启动脉冲，PLC 准备完成后回显 READY 和 NONE。 */
+    public void sendAutomaticStart(String pointCode) {
+        pulseAction(PlcPointCatalog.Control.START, ControlDto.PlcTaskType.NONE, ControlDto.PlcRunState.READY);
     }
 
     /** 向指定通道独立清零点发送脉冲，并确认位移达到 0.00±0.01 mm。 */
@@ -76,50 +82,154 @@ public class DeviceCommandGateway {
 
     /** 向当前 PLC 已选通道下发上升脉冲并确认动作反馈。 */
     public void sendAscending(String pointCode) {
-        pulseAction(PlcPointCatalog.Control.ASCEND, 2);
+        pulseAction(PlcPointCatalog.Control.ASCEND, ControlDto.PlcTaskType.MANUAL_RISE,
+                ControlDto.PlcRunState.RUNNING);
     }
 
     /** 向当前 PLC 已选通道下发暂停脉冲并确认暂停反馈。 */
     public void sendPause(String pointCode) {
-        pulseRunState(PlcPointCatalog.Control.PAUSE, 2);
+        pulseRunState(PlcPointCatalog.Control.PAUSE, ControlDto.PlcRunState.PAUSED);
     }
 
     /** 再次发送暂停/继续脉冲，并确认恢复运行。 */
     public void sendResume(String pointCode) {
-        pulseRunState(PlcPointCatalog.Control.PAUSE, 1);
+        pulseRunState(PlcPointCatalog.Control.PAUSE, ControlDto.PlcRunState.RUNNING);
     }
 
     /** 向当前 PLC 已选通道下发下降脉冲并确认动作反馈。 */
     public void sendDescending(String pointCode) {
-        pulseAction(PlcPointCatalog.Control.DESCEND, 3);
+        pulseAction(PlcPointCatalog.Control.DESCEND, ControlDto.PlcTaskType.MANUAL_FALL,
+                ControlDto.PlcRunState.RUNNING);
     }
 
     /** 向当前 PLC 已选通道下发手动快泄脉冲并确认动作反馈。 */
     public void sendQuickRelease(String pointCode) {
-        pulseAction(PlcPointCatalog.Control.QUICK_RELEASE, 4);
+        pulseAction(PlcPointCatalog.Control.QUICK_RELEASE, ControlDto.PlcTaskType.MANUAL_RELEASE,
+                ControlDto.PlcRunState.RUNNING);
     }
 
     /** 下发自动测试脉冲；PLC 确认运行后 Java 才把命令视为成功。 */
-    public void sendAutomaticTest(String pointCode) {
+    public void sendAutomaticTest(String pointCode, String taskNo) {
         if (!properties.isPlcMode()) {
             return;
         }
-        plcClient.pulse(PlcPointCatalog.control(PlcPointCatalog.Control.AUTO_TEST));
-        plcClient.awaitInt(properties.getFeedbackRunState(), 1, properties.getFeedbackTimeoutMs());
+        // PLC 必须在确认运行前锁存任务编号和通道；不允许用上一批样本继续本次运行。
+        plcClient.writeValues(Map.of(properties.getTaskNoRequest(), taskNo));
+        Map<String, Object> requestBack = plcClient.readObjects(Map.of("taskNo", properties.getTaskNoRequest()));
+        if (!taskNo.equals(textValue(requestBack.get("taskNo")))) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "PLC 任务编号写入回读不一致");
+        }
+        try {
+            plcClient.pulse(PlcPointCatalog.control(PlcPointCatalog.Control.AUTO_TEST));
+            plcClient.awaitInt(properties.getFeedbackRunState(), ControlDto.PlcRunState.RUNNING.code(),
+                    properties.getFeedbackTimeoutMs());
+            plcClient.awaitInt(properties.getFeedbackAction(), ControlDto.PlcTaskType.AUTO_TEST.code(),
+                    properties.getFeedbackTimeoutMs());
+            PlcBatchDto.Header header = readBatchHeader();
+            if (taskNo.equals(header.taskNo())
+                    && header.channelValue() == PlcPointCatalog.channel(pointCode).channelValue()
+                    && header.upCount() == 0 && header.downCount() == 0) {
+                return;
+            }
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "PLC 自动测试批次确认失败");
+        } catch (RuntimeException exception) {
+            try {
+                sendStop(pointCode);
+            } catch (RuntimeException ignored) {
+                // PLC 未按本批次接收命令时仍优先向页面报告批次错误。
+            }
+            throw exception;
+        }
+    }
+
+    /** 同时读取任务编号、通道和两阶段有效数量，供分段补读前后校验。 */
+    public PlcBatchDto.Header readBatchHeader() {
+        Map<String, Object> values = plcClient.readObjects(Map.of(
+                "taskNo", properties.getTaskNoFeedback(),
+                "channel", properties.getBatchChannel(),
+                "upCount", properties.getUpValidCount(),
+                "downCount", properties.getDownValidCount()));
+        return new PlcBatchDto.Header(textValue(values.get("taskNo")),
+                numeric(values, "channel").intValueExact(),
+                numeric(values, "upCount").intValueExact(),
+                numeric(values, "downCount").intValueExact());
+    }
+
+    /** 按阶段和零基索引读取一条 PLC 已公布的历史记录。 */
+    public PlcBatchDto.Sample readBatchSample(String stage, int index) {
+        if (index < 0 || index > 100) {
+            throw new IllegalArgumentException("PLC 历史记录索引越界");
+        }
+        String sequenceTemplate = "LIFTING".equals(stage) ? properties.getUpSequenceTemplate()
+                : requireLowering(stage, properties.getDownSequenceTemplate());
+        String displacementTemplate = "LIFTING".equals(stage) ? properties.getUpDisplacementTemplate()
+                : properties.getDownDisplacementTemplate();
+        String forceTemplate = "LIFTING".equals(stage) ? properties.getUpForceTemplate()
+                : properties.getDownForceTemplate();
+        Map<String, BigDecimal> values = plcClient.readValues(Map.of(
+                "sequence", address(sequenceTemplate, index),
+                "displacement", address(displacementTemplate, index),
+                "force", address(forceTemplate, index)));
+        return new PlcBatchDto.Sample(values.get("sequence").longValueExact(),
+                values.get("displacement"), values.get("force"));
+    }
+
+    /** 数据库成功保存后向 PLC 确认本批次最高连续序号，允许断线后重复确认。 */
+    public void ackBatch(String taskNo, long sequence) {
+        if (!taskNo.equals(readBatchHeader().taskNo())) {
+            throw new IllegalStateException("PLC 批次变化，拒绝确认历史样本");
+        }
+        // 两个独立点位不是原子写入；先清零旧序号，避免 PLC 短暂看见新编号配旧序号。
+        plcClient.writeValues(Map.of(properties.getAckSequence(), 0));
+        plcClient.writeValues(Map.of(properties.getAckTaskNo(), taskNo));
+        plcClient.writeValues(Map.of(properties.getAckSequence(), Math.toIntExact(sequence)));
+        Map<String, Object> readBack = plcClient.readObjects(Map.of(
+                "taskNo", properties.getAckTaskNo(), "sequence", properties.getAckSequence()));
+        if (!taskNo.equals(textValue(readBack.get("taskNo")))
+                || numeric(readBack, "sequence").longValueExact() != sequence) {
+            throw new IllegalStateException("PLC 历史样本确认点回读不一致");
+        }
+    }
+
+    private BigDecimal numeric(Map<String, Object> values, String key) {
+        Object value = values.get(key);
+        if (value == null) {
+            throw new IllegalStateException("PLC 批次反馈缺少字段：" + key);
+        }
+        return new BigDecimal(value.toString());
+    }
+
+    private String textValue(Object value) {
+        return value == null ? "" : value.toString().trim();
+    }
+
+    private String address(String template, int index) {
+        return template.replace("{index}", Integer.toString(index));
+    }
+
+    private String requireLowering(String stage, String value) {
+        if (!"LOWERING".equals(stage)) {
+            throw new IllegalArgumentException("未知 PLC 采样阶段：" + stage);
+        }
+        return value;
     }
 
     /** 下发六通道自动快泄脉冲并确认动作反馈。 */
     public void sendAutomaticQuickRelease(String pointCode) {
-        pulseAction(PlcPointCatalog.Control.AUTO_QUICK_RELEASE, 6);
+        pulseAction(PlcPointCatalog.Control.AUTO_QUICK_RELEASE, ControlDto.PlcTaskType.AUTO_RELEASE,
+                ControlDto.PlcRunState.RUNNING);
     }
 
-    /** 下发停止脉冲并确认 PLC 返回空闲。 */
+    /** 下发停止脉冲并确认 PLC 进入已停止状态。 */
     public void sendStop(String pointCode) {
         if (!properties.isPlcMode()) {
             return;
         }
         plcClient.pulse(PlcPointCatalog.control(PlcPointCatalog.Control.STOP));
-        plcClient.awaitInt(properties.getFeedbackRunState(), 0, properties.getFeedbackTimeoutMs());
+        plcClient.awaitInt(properties.getFeedbackRunState(), ControlDto.PlcRunState.STOPPED.code(),
+                properties.getFeedbackTimeoutMs());
+        plcClient.awaitInt(properties.getFeedbackAction(), ControlDto.PlcTaskType.NONE.code(),
+                properties.getFeedbackTimeoutMs());
     }
 
     /** 同时读取指定通道的位移、顶升力和电机转速即时值。 */
@@ -189,20 +299,22 @@ public class DeviceCommandGateway {
         }
     }
 
-    private void pulseAction(PlcPointCatalog.Control control, int expectedAction) {
+    private void pulseAction(PlcPointCatalog.Control control, ControlDto.PlcTaskType expectedTask,
+                             ControlDto.PlcRunState expectedState) {
         if (!properties.isPlcMode()) {
             return;
         }
         plcClient.pulse(PlcPointCatalog.control(control));
-        plcClient.awaitInt(properties.getFeedbackAction(), expectedAction, properties.getFeedbackTimeoutMs());
+        plcClient.awaitInt(properties.getFeedbackAction(), expectedTask.code(), properties.getFeedbackTimeoutMs());
+        plcClient.awaitInt(properties.getFeedbackRunState(), expectedState.code(), properties.getFeedbackTimeoutMs());
     }
 
-    private void pulseRunState(PlcPointCatalog.Control control, int expectedState) {
+    private void pulseRunState(PlcPointCatalog.Control control, ControlDto.PlcRunState expectedState) {
         if (!properties.isPlcMode()) {
             return;
         }
         plcClient.pulse(PlcPointCatalog.control(control));
-        plcClient.awaitInt(properties.getFeedbackRunState(), expectedState, properties.getFeedbackTimeoutMs());
+        plcClient.awaitInt(properties.getFeedbackRunState(), expectedState.code(), properties.getFeedbackTimeoutMs());
     }
 
     private PlcPointCatalog.Control modeControl(ControlDto.ControlMode mode) {

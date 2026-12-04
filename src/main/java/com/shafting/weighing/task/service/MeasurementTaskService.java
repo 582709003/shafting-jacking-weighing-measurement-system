@@ -144,6 +144,12 @@ public class MeasurementTaskService {
         return response(task, run, measurementPointMapper.selectById(run.getPointId()));
     }
 
+    /** 按 PLC 批次编号恢复未完成运行的数据库关联；只恢复采样，不自动恢复设备控制许可。 */
+    public TaskDto.TaskResponse findRecoverableByTaskNo(String taskNo) {
+        TestRun run = testRunMapper.selectRecoverableByTaskNo(taskNo);
+        return run == null ? null : getTask(run.getTaskId());
+    }
+
     /**
      * 校验并执行一条运行命令。
      *
@@ -281,7 +287,7 @@ public class MeasurementTaskService {
         MeasurementPoint point = measurementPointMapper.selectById(run.getPointId());
         if (plcProperties.isPlcMode()) {
             switch (commandType) {
-                case START -> deviceGateway.sendAutomaticTest(point.getPointCode());
+                case START -> deviceGateway.sendAutomaticTest(point.getPointCode(), task.getTaskNo());
                 case PAUSE -> deviceGateway.sendPause(point.getPointCode());
                 case RESUME -> deviceGateway.sendResume(point.getPointCode());
                 case STOP -> deviceGateway.sendStop(point.getPointCode());

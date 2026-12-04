@@ -23,6 +23,7 @@ public class ControlStateService {
     private boolean alarmLocked;
     private ControlDto.GlobalAction globalAction = ControlDto.GlobalAction.IDLE;
     private boolean globalPaused;
+    private ControlDto.PlcRunState plcRunState;
 
     public ControlStateService() {
         addChannel("TAIL_SHAFT", "尾轴");
@@ -36,6 +37,7 @@ public class ControlStateService {
     /** 返回前端渲染所需的不可变状态快照。 */
     public synchronized ControlDto.ControlStateResponse snapshot() {
         return new ControlDto.ControlStateResponse(alarmLocked, globalAction, globalPaused,
+                plcRunState == null ? null : plcRunState.code(),
                 channels.values().stream().map(MutableChannelState::snapshot).toList());
     }
 
@@ -83,6 +85,12 @@ public class ControlStateService {
         requireChannel(pointCode);
         if (activeChannel() != null || globalAction != ControlDto.GlobalAction.IDLE) {
             throw conflict("动作执行期间不能切换模式");
+        }
+        for (MutableChannelState channel : channels.values()) {
+            if ((channel.manualStarted || channel.automaticStarted)
+                    && (!channel.pointCode.equals(pointCode) || channel.mode != mode)) {
+                throw conflict("控制已启动，请先断开当前模式再切换通道");
+            }
         }
     }
 
@@ -143,6 +151,25 @@ public class ControlStateService {
         }
     }
 
+    /** 自动模式启动后获得执行自动测试或全通道快泄的许可。 */
+    public synchronized void startAutomatic(String pointCode) {
+        assertAutomaticStartAllowed(pointCode);
+        requireChannel(pointCode).automaticStarted = true;
+    }
+
+    /** 在复用 PLC 启动脉冲前确认当前通道已接通自动模式且没有动作。 */
+    public synchronized void assertAutomaticStartAllowed(String pointCode) {
+        requireUnlocked();
+        MutableChannelState channel = requireChannel(pointCode);
+        if (channel.mode != ControlDto.ControlMode.AUTO) {
+            throw conflict("请先接通自动模式");
+        }
+        if (channel.action != ControlDto.ChannelAction.IDLE || channel.automaticStarted
+                || globalAction != ControlDto.GlobalAction.IDLE) {
+            throw conflict("自动控制已启动或正在执行动作");
+        }
+    }
+
     /**
      * 开始单通道动作，并执行报警锁定、模式、全局互斥和清零校验。
      *
@@ -172,6 +199,9 @@ public class ControlStateService {
         requireMode(channel, action);
         if (channel.mode == ControlDto.ControlMode.MANUAL && !channel.manualStarted) {
             throw conflict("请先按下手动启动按钮");
+        }
+        if (channel.mode == ControlDto.ControlMode.AUTO && !channel.automaticStarted) {
+            throw conflict("请先启动自动控制");
         }
         if (consumesZero && !channel.zeroed) {
             throw conflict("请先执行本通道位移清零");
@@ -219,6 +249,9 @@ public class ControlStateService {
         MutableChannelState channel = requireChannel(pointCode);
         if (channel.mode != ControlDto.ControlMode.AUTO) {
             throw conflict("请先接通当前通道自动模式");
+        }
+        if (!channel.automaticStarted) {
+            throw conflict("请先启动自动控制");
         }
         if (activeChannel() != null) {
             throw conflict("仍有通道动作未停止");
@@ -276,11 +309,13 @@ public class ControlStateService {
      *
      * @param pointCode PLC 当前选择通道；反馈无有效通道时为空
      * @param modeCode 0断开、1手动、2自动
-     * @param actionCode 0空闲、1手动已启动、2上升、3下降、4快泄、5自动测试、6自动快泄
-     * @param runStateCode 0空闲、1运行、2暂停、3完成、4故障
+     * @param actionCode 当前任务编码：0无任务、10手动上升、20手动下降、30手动快泄、40自动测试、50自动快泄
+     * @param runStateCode 0初始化、10待机、20启动中、25就绪、30运行、40暂停中、50暂停、60停止中、70停止、80完成、90故障、100急停
      */
     public synchronized void synchronizePlcFeedback(String pointCode, int modeCode,
                                                      int actionCode, int runStateCode) {
+        plcRunState = ControlDto.PlcRunState.fromCode(runStateCode);
+        ControlDto.PlcTaskType taskType = ControlDto.PlcTaskType.fromCode(actionCode);
         if (alarmLocked) {
             // 报警后的安全复位优先级高于普通轮询反馈；必须由报警关闭流程显式解除锁定。
             return;
@@ -292,6 +327,9 @@ public class ControlStateService {
             return;
         }
         MutableChannelState channel = requireChannel(pointCode);
+        // PLC 只反馈一个当前通道；外部切换时不能保留旧通道的启动许可。
+        channels.values().stream().filter(item -> item != channel)
+                .forEach(MutableChannelState::clearControlPreservingRun);
         ControlDto.ControlMode mode = modeCode == 1
                 ? ControlDto.ControlMode.MANUAL : ControlDto.ControlMode.AUTO;
         if (channel.mode != mode) {
@@ -302,18 +340,38 @@ public class ControlStateService {
             channel.runId = runId;
             channel.zeroed = zeroed;
         }
-        globalAction = actionCode == 6
+        boolean terminal = plcRunState == ControlDto.PlcRunState.INIT
+                || plcRunState == ControlDto.PlcRunState.IDLE
+                || plcRunState == ControlDto.PlcRunState.READY
+                || plcRunState == ControlDto.PlcRunState.STOPPED
+                || plcRunState == ControlDto.PlcRunState.COMPLETED
+                || plcRunState == ControlDto.PlcRunState.FAULT
+                || plcRunState == ControlDto.PlcRunState.EMERGENCY_STOP;
+        globalAction = taskType == ControlDto.PlcTaskType.AUTO_RELEASE && !terminal
                 ? ControlDto.GlobalAction.AUTO_QUICK_RELEASE : ControlDto.GlobalAction.IDLE;
-        globalPaused = actionCode == 6 && runStateCode == 2;
-        channel.manualStarted = mode == ControlDto.ControlMode.MANUAL && actionCode >= 1;
-        channel.action = switch (actionCode) {
-            case 2 -> ControlDto.ChannelAction.ASCENDING;
-            case 3 -> ControlDto.ChannelAction.DESCENDING;
-            case 4 -> ControlDto.ChannelAction.MANUAL_QUICK_RELEASE;
-            case 5 -> ControlDto.ChannelAction.AUTO_TEST;
+        globalPaused = taskType == ControlDto.PlcTaskType.AUTO_RELEASE
+                && (plcRunState == ControlDto.PlcRunState.PAUSING
+                || plcRunState == ControlDto.PlcRunState.PAUSED);
+        channel.manualStarted = mode == ControlDto.ControlMode.MANUAL
+                && (plcRunState == ControlDto.PlcRunState.READY
+                || plcRunState == ControlDto.PlcRunState.RUNNING
+                || plcRunState == ControlDto.PlcRunState.PAUSING
+                || plcRunState == ControlDto.PlcRunState.PAUSED);
+        channel.automaticStarted = mode == ControlDto.ControlMode.AUTO
+                && (plcRunState == ControlDto.PlcRunState.READY
+                || plcRunState == ControlDto.PlcRunState.RUNNING
+                || plcRunState == ControlDto.PlcRunState.PAUSING
+                || plcRunState == ControlDto.PlcRunState.PAUSED);
+        channel.action = terminal ? ControlDto.ChannelAction.IDLE : switch (taskType) {
+            case MANUAL_RISE -> ControlDto.ChannelAction.ASCENDING;
+            case MANUAL_FALL -> ControlDto.ChannelAction.DESCENDING;
+            case MANUAL_RELEASE -> ControlDto.ChannelAction.MANUAL_QUICK_RELEASE;
+            case AUTO_TEST -> ControlDto.ChannelAction.AUTO_TEST;
             default -> ControlDto.ChannelAction.IDLE;
         };
-        channel.paused = channel.action != ControlDto.ChannelAction.IDLE && runStateCode == 2;
+        channel.paused = channel.action != ControlDto.ChannelAction.IDLE
+                && (plcRunState == ControlDto.PlcRunState.PAUSING
+                || plcRunState == ControlDto.PlcRunState.PAUSED);
     }
 
     private void requireMode(MutableChannelState channel, ControlDto.ChannelAction action) {
@@ -368,6 +426,7 @@ public class ControlStateService {
         private ControlDto.ControlMode mode = ControlDto.ControlMode.OFF;
         private ControlDto.ChannelAction action = ControlDto.ChannelAction.IDLE;
         private boolean manualStarted;
+        private boolean automaticStarted;
         private boolean paused;
         private boolean zeroed;
         private BigDecimal targetDisplacementMm;
@@ -379,7 +438,8 @@ public class ControlStateService {
         }
 
         private ControlDto.ChannelState snapshot() {
-            return new ControlDto.ChannelState(pointCode, pointName, mode, action, manualStarted, paused, zeroed,
+            return new ControlDto.ChannelState(pointCode, pointName, mode, action, manualStarted, automaticStarted,
+                    paused, zeroed,
                     targetDisplacementMm, runId);
         }
 
@@ -387,6 +447,7 @@ public class ControlStateService {
             mode = ControlDto.ControlMode.OFF;
             action = ControlDto.ChannelAction.IDLE;
             manualStarted = false;
+            automaticStarted = false;
             paused = false;
             zeroed = false;
             targetDisplacementMm = null;

@@ -48,8 +48,20 @@ app:
     feedback-action: ${PLC_FEEDBACK_ACTION:}
     feedback-run-state: ${PLC_FEEDBACK_RUN_STATE:}
     feedback-process-stage: ${PLC_FEEDBACK_PROCESS_STAGE:}
-    feedback-sample-sequence: ${PLC_FEEDBACK_SAMPLE_SEQUENCE:}
     feedback-fault-code: ${PLC_FEEDBACK_FAULT_CODE:}
+    task-no-request: ${PLC_TASK_NO_REQUEST:}
+    task-no-feedback: ${PLC_TASK_NO_FEEDBACK:}
+    batch-channel: ${PLC_BATCH_CHANNEL:}
+    up-valid-count: ${PLC_UP_VALID_COUNT:}
+    down-valid-count: ${PLC_DOWN_VALID_COUNT:}
+    ack-task-no: ${PLC_ACK_TASK_NO:}
+    ack-sequence: ${PLC_ACK_SEQUENCE:}
+    up-sequence-template: ${PLC_UP_SEQUENCE_TEMPLATE:}
+    up-displacement-template: ${PLC_UP_DISPLACEMENT_TEMPLATE:}
+    up-force-template: ${PLC_UP_FORCE_TEMPLATE:}
+    down-sequence-template: ${PLC_DOWN_SEQUENCE_TEMPLATE:}
+    down-displacement-template: ${PLC_DOWN_DISPLACEMENT_TEMPLATE:}
+    down-force-template: ${PLC_DOWN_FORCE_TEMPLATE:}
     zero-displacement:
       TAIL_SHAFT: ${PLC_ZERO_TAIL_SHAFT:}
       INTERMEDIATE_1: ${PLC_ZERO_INTERMEDIATE_1:}

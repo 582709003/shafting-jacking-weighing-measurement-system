@@ -115,6 +115,14 @@ public class S7PlcClient {
      * @return 业务别名与数值的映射；BOOL 返回 0 或 1，其余数值统一转为 BigDecimal
      */
     public Map<String, BigDecimal> readValues(Map<String, String> addresses) {
+        Map<String, Object> raw = readObjects(addresses);
+        Map<String, BigDecimal> values = new LinkedHashMap<>();
+        raw.forEach((alias, value) -> values.put(alias, toDecimal(alias, value)));
+        return values;
+    }
+
+    /** 批量读取原始 PLC 值；任务编号 STRING 与数值批次头使用同一通讯锁。 */
+    public Map<String, Object> readObjects(Map<String, String> addresses) {
         ensurePlcMode();
         ioLock.lock();
         try {
@@ -123,11 +131,11 @@ public class S7PlcClient {
             addresses.forEach(builder::addTagAddress);
             PlcReadResponse response = builder.build().execute()
                     .get(properties.getReadTimeoutMs(), TimeUnit.MILLISECONDS);
-            Map<String, BigDecimal> values = new LinkedHashMap<>();
+            Map<String, Object> values = new LinkedHashMap<>();
             for (String alias : addresses.keySet()) {
                 assertSuccess(alias, response.getResponseCode(alias));
                 Object value = response.getObject(alias);
-                values.put(alias, toDecimal(alias, value));
+                values.put(alias, value);
             }
             return values;
         } catch (ResponseStatusException exception) {

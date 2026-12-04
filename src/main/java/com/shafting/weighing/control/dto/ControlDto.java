@@ -35,8 +35,42 @@ public final class ControlDto {
             GlobalAction globalAction,
             /** 全局自动快泄是否暂停；没有全局动作时固定为 false。 */
             boolean globalPaused,
+            /** PLC 全局 RunState 编码 0、10、20、25、30、40、50、60、70、80、90、100；模拟器或未收到反馈时为空。 */
+            Integer plcRunStateCode,
             /** 按页面顺序返回的六个通道状态。 */
             List<ChannelState> channels) {
+    }
+
+    /** PLC 全局状态反馈编码；当前模式与动作另由对应反馈点表示。 */
+    public enum PlcRunState {
+        /** 系统初始化。 */ INIT(0),
+        /** 待机，尚未启动。 */ IDLE(10),
+        /** 正在执行启动准备。 */ STARTING(20),
+        /** 已启动，可申请业务动作。 */ READY(25),
+        /** 正在执行业务任务。 */ RUNNING(30),
+        /** 正在进入暂停状态。 */ PAUSING(40),
+        /** 已暂停。 */ PAUSED(50),
+        /** 正在停止。 */ STOPPING(60),
+        /** 已停止。 */ STOPPED(70),
+        /** 业务任务完成。 */ COMPLETED(80),
+        /** 设备故障。 */ FAULT(90),
+        /** 紧急停止。 */ EMERGENCY_STOP(100);
+
+        private final int code;
+
+        PlcRunState(int code) { this.code = code; }
+
+        public int code() { return code; }
+
+        /** 拒绝未约定的反馈码，避免页面把未知设备状态误判为可操作。 */
+        public static PlcRunState fromCode(int code) {
+            for (PlcRunState state : values()) {
+                if (state.code == code) {
+                    return state;
+                }
+            }
+            throw new IllegalStateException("未知 PLC RunState 编码：" + code);
+        }
     }
 
     /** 单个测量点的控制状态。 */
@@ -51,6 +85,8 @@ public final class ControlDto {
             ChannelAction action,
             /** 手动模式是否已经按下“启动”；停止动作不会清除此状态。 */
             boolean manualStarted,
+            /** 自动模式是否已经按下“启动”；自动测试和全通道快泄启动前必须为 true。 */
+            boolean automaticStarted,
             /** 当前动作是否暂停；恢复时继续暂停前的 action。 */
             boolean paused,
             /** 位移是否已清零且尚未被上升或自动测试消费。 */
@@ -93,6 +129,32 @@ public final class ControlDto {
         AUTO_QUICK_RELEASE
     }
 
+    /** PLC 全局 CurrentAction 点改为任务类型反馈；0 表示已启动但尚无业务任务。 */
+    public enum PlcTaskType {
+        /** 无任务。 */ NONE(0),
+        /** 手动上升。 */ MANUAL_RISE(10),
+        /** 手动下降。 */ MANUAL_FALL(20),
+        /** 手动快泄。 */ MANUAL_RELEASE(30),
+        /** 自动测试。 */ AUTO_TEST(40),
+        /** 全通道自动快泄。 */ AUTO_RELEASE(50);
+
+        private final int code;
+
+        PlcTaskType(int code) { this.code = code; }
+
+        public int code() { return code; }
+
+        /** 未知任务码不能映射为无任务，否则会误开放控制按钮。 */
+        public static PlcTaskType fromCode(int code) {
+            for (PlcTaskType task : values()) {
+                if (task.code == code) {
+                    return task;
+                }
+            }
+            throw new IllegalStateException("未知 PLC CurrentAction 任务编码：" + code);
+        }
+    }
+
     /** 控制面板支持的全部命令类型。 */
     public enum CommandType {
         /** 接通指定通道手动模式。 */
@@ -107,6 +169,8 @@ public final class ControlDto {
         ZERO_DISPLACEMENT,
         /** 在手动模式下启动动作使能。 */
         MANUAL_ENABLE,
+        /** 在自动模式下复用启动脉冲进入 READY，任务类型仍为 NONE。 */
+        AUTO_ENABLE,
         /** 按目标位移执行手动上升。 */
         MANUAL_ASCEND,
         /** 执行当前通道手动下降。 */

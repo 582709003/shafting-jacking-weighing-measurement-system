@@ -98,6 +98,22 @@ public class ControlCommandService {
      */
     public synchronized ControlDto.ControlStateResponse execute(ControlDto.CommandRequest request,
                                                                  String username) {
+        if (plcProperties.isPlcMode()) {
+            Integer stateCode = stateService.snapshot().plcRunStateCode();
+            if (stateCode == null) {
+                throw conflict("PLC 状态尚未同步，不能下发控制命令");
+            }
+            ControlDto.PlcRunState plcState = ControlDto.PlcRunState.fromCode(stateCode);
+            boolean stop = request.commandType() == ControlDto.CommandType.MANUAL_STOP
+                    || request.commandType() == ControlDto.CommandType.AUTO_STOP;
+            if (plcState == ControlDto.PlcRunState.INIT || plcState == ControlDto.PlcRunState.FAULT
+                    || plcState == ControlDto.PlcRunState.EMERGENCY_STOP
+                    || (!stop && (plcState == ControlDto.PlcRunState.STARTING
+                    || plcState == ControlDto.PlcRunState.PAUSING
+                    || plcState == ControlDto.PlcRunState.STOPPING))) {
+                throw conflict("PLC 状态未就绪，不能执行当前命令：" + plcState);
+            }
+        }
         Long configId = request.configId() == null ? DEFAULT_CONFIG_ID : request.configId();
         switch (request.commandType()) {
             case MANUAL_CONNECT -> connectMode(requirePointCode(request), ControlDto.ControlMode.MANUAL);
@@ -116,6 +132,7 @@ public class ControlCommandService {
                 stateService.markZeroed(pointCode);
             }
             case MANUAL_ENABLE -> startManualControl(requirePointCode(request));
+            case AUTO_ENABLE -> startAutomaticControl(requirePointCode(request));
             case MANUAL_ASCEND -> startManual(request, configId, ControlDto.ChannelAction.ASCENDING);
             case MANUAL_DESCEND -> startManual(request, configId, ControlDto.ChannelAction.DESCENDING);
             case MANUAL_QUICK_RELEASE -> startManual(request, configId,
@@ -194,6 +211,13 @@ public class ControlCommandService {
         stateService.assertManualStartAllowed(pointCode);
         deviceGateway.sendManualStart(pointCode);
         stateService.startManual(pointCode);
+    }
+
+    /** 自动启动复用 PLC 手动启动点，但只在 PLC 确认 READY/NONE 后更新页面许可。 */
+    private void startAutomaticControl(String pointCode) {
+        stateService.assertAutomaticStartAllowed(pointCode);
+        deviceGateway.sendAutomaticStart(pointCode);
+        stateService.startAutomatic(pointCode);
     }
 
     private void startManual(ControlDto.CommandRequest request, Long configId,

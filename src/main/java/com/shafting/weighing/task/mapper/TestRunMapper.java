@@ -19,6 +19,17 @@ public interface TestRunMapper extends BaseMapper<TestRun> {
     @Select("SELECT COUNT(*) FROM test_run WHERE deleted = 0 AND state IN ('RUNNING', 'PAUSED')")
     int countActiveRuns();
 
+    /** 按 PLC 回显任务编号找未完成自动运行；通信报警已停机的任务只补数据、不恢复控制。 */
+    @Select("""
+            SELECT r.* FROM test_run r
+            JOIN test_task t ON t.id = r.task_id AND t.deleted = 0
+            WHERE t.task_no = #{taskNo} AND r.deleted = 0 AND r.mode = 'AUTOMATIC'
+              AND (r.state IN ('RUNNING', 'PAUSED')
+                   OR (r.state = 'STOPPED' AND r.fault_code IN ('PLC_COMMUNICATION', 'PLC_DATA_PROCESSING')))
+            ORDER BY r.id DESC LIMIT 1
+            """)
+    TestRun selectRecoverableByTaskNo(@Param("taskNo") String taskNo);
+
     /** 按测量点读取最新一条尚未删除计算结果的运行，供显示数值页切换通道。 */
     @Select("""
             SELECT r.*

@@ -9,10 +9,10 @@ const script = fs.readFileSync(path.join(root, "src/main/resources/static/protot
 const styles = fs.readFileSync(path.join(root, "src/main/resources/static/prototype/styles.css"), "utf8");
 
 [
-    "manualModeButton", "autoModeButton", "manualStartButton", "targetDisplacementInput", "saveManualTargetButton",
+    "manualModeButton", "autoModeButton", "manualStartButton", "autoStartButton", "targetDisplacementInput", "saveManualTargetButton",
     "manualAscendButton", "manualDescendButton", "manualQuickReleaseButton", "manualPauseButton",
     "manualStopButton", "startAutoTestButton", "autoQuickReleaseButton", "autoPauseButton",
-    "autoStopButton", "zeroDisplacementButton"
+    "autoStopButton", "globalQuickReleasePauseButton", "globalQuickReleaseStopButton", "zeroDisplacementButton"
 ].forEach(id => assert.match(html, new RegExp(`id="${id}"`), `缺少控制组件 ${id}`));
 
 assert.match(script, /\/api\/control\/state/);
@@ -21,6 +21,11 @@ assert.match(script, /required><small>/);
 assert.match(script, /不能为空/);
 assert.doesNotMatch(script, /maxPressure|压力上限/);
 assert.match(script, /MANUAL_ENABLE/);
+assert.match(script, /AUTO_ENABLE/);
+assert.match(script, /startAutoTestButton"\)\.disabled[^;]+!channel\.automaticStarted/,
+        "自动测试应要求先启动自动控制");
+assert.match(script, /autoQuickReleaseButton"\)\.disabled[^;]+!channel\.automaticStarted/,
+        "自动快泄应要求先启动自动控制");
 assert.match(script, /\/manual-target/);
 assert.match(script, /const canEditManualTarget = sessionContext\.roles\.some\(role => \["ADMIN", "ENGINEER"\]\.includes\(role\)\)/);
 assert.match(script, /MANUAL_PAUSE/);
@@ -36,6 +41,26 @@ assert.doesNotMatch(script, /manualStopButton"\)\.disabled[^;]+channel\.runId/);
 assert.doesNotMatch(script, /target <= Number\(config\?\.maxDisplacement\)/);
 assert.match(script, /AUTO_QUICK_RELEASE/);
 assert.match(script, /AUTO_STOP/);
+assert.match(html, /<section class="global-operation"[\s\S]*?全局操作[\s\S]*?id="autoQuickReleaseButton"[\s\S]*?全部通道自动快泄/,
+        "自动快泄应在独立的全局操作区明确作用范围");
+assert.match(html, /id="autoQuickReleaseButton"[\s\S]*?id="globalQuickReleasePauseButton"[\s\S]*?id="globalQuickReleaseStopButton"/,
+        "全部通道自动快泄按钮下方应有独立暂停和停止按钮");
+assert.match(script, /globalQuickReleasePauseButton"\)\.disabled =[^;]+!globalQuickRelease/,
+        "未运行全部快泄时应禁用其暂停按钮");
+assert.match(script, /globalQuickReleaseStopButton"\)\.disabled =[^;]+!globalQuickRelease/,
+        "未运行全部快泄时应禁用其停止按钮");
+assert.match(script, /globalQuickReleasePauseButton"\)\.addEventListener\("click",[\s\S]*?"AUTO_RESUME" : "AUTO_PAUSE"/,
+        "全局暂停按钮应按快泄暂停状态切换继续命令");
+assert.match(script, /globalQuickReleaseStopButton"\)\.addEventListener\("click",[\s\S]*?sendControlCommand\("AUTO_STOP"\)/,
+        "全局停止按钮应终止全部快泄");
+assert.match(html, /<dialog[^>]+id="autoQuickReleaseDialog"[\s\S]*?全部通道[\s\S]*?id="confirmAutoQuickReleaseButton"/,
+        "自动快泄应有说明影响范围的确认对话框");
+assert.match(script, /autoQuickReleaseButton"\)\.addEventListener\("click", \(\) => q\("#autoQuickReleaseDialog"\)\.showModal\(\)/,
+        "点击自动快泄应先打开确认对话框");
+assert.match(script, /confirmAutoQuickReleaseButton"\)\.addEventListener\("click",[\s\S]*?sendControlCommand\("AUTO_QUICK_RELEASE"\)/,
+        "只有确认操作才发送自动快泄命令");
+assert.match(script, /globalQuickRelease \? \(globalPaused \? "全部通道自动快泄已暂停" : "全部通道自动快泄中"\)/,
+        "运行状态应明确这是全部通道操作");
 assert.doesNotMatch(html, /masterEnableButton/);
 assert.doesNotMatch(html, /data-reading="pressure"/);
 assert.doesNotMatch(html, /顶升压力/);
@@ -83,6 +108,45 @@ assert.equal(isLifting("AUTO_TEST", { processStage: "LIFTING", runPointCode: "IN
         "自动顶升动画只能出现在对应通道");
 assert.match(script, /currentRun\.processStage = snapshot\.processStage/,
         "SSE 自动阶段必须同步到当前运行状态后刷新示意图");
+
+const loweringStart = script.indexOf("function isChannelLowering(");
+const loweringEnd = script.indexOf("function renderShaftVisual", loweringStart);
+assert.ok(loweringStart >= 0 && loweringEnd > loweringStart, "缺少手动下降动画状态判断");
+const loweringSource = script.slice(loweringStart, loweringEnd);
+function isLowering(action, paused = false) {
+    const context = { channel: { action, paused }, result: false };
+    vm.runInNewContext(`${loweringSource}\nresult = isChannelLowering(channel);`, context);
+    return context.result;
+}
+assert.equal(isLowering("DESCENDING"), true, "手动下降应显示向下流动动画");
+assert.equal(isLowering("DESCENDING", true), false, "手动下降暂停后应停止动画");
+assert.equal(isLowering("ASCENDING"), false, "手动上升不得显示向下流动动画");
+assert.equal(isLowering("MANUAL_QUICK_RELEASE"), false, "手动快泄不得显示向下流动动画");
+assert.match(script, /node\.classList\.toggle\("lowering", lowering\)/);
+assert.match(script, /arrow\.textContent = lowering \? "↓" : "↑"/);
+assert.match(styles, /@keyframes hydraulic-fall/);
+assert.match(styles, /\.shaft-node\.lowering \.flow-arrow \{ animation: none/,
+        "减少动画模式下仍须显示静态向下箭头");
+assert.match(script, /plcRunStateCode/, "工作页应读取 PLC 全局状态反馈");
+assert.match(script, /node\.dataset\.pointCode === activePointCode[\s\S]*?plcRunStateCode/,
+        "只有当前通道显示 PLC 状态");
+assert.match(script, /\b100:\s*"急停"/, "PLC 急停状态需要明确显示");
+assert.match(script, /status\.textContent = current[\s\S]*?: "待机"/,
+        "非当前通道状态应显示待机");
+assert.match(script, /task\.textContent =[\s\S]*?"无任务"/,
+        "六通道应显示当前任务，空闲时显示无任务");
+assert.match(script, /channelTaskLabels = \{[\s\S]*?ASCENDING: "手动上升"[\s\S]*?DESCENDING: "手动下降"[\s\S]*?MANUAL_QUICK_RELEASE: "手动快泄"[\s\S]*?AUTO_TEST: "自动测试"/);
+assert.match(script, /globalAction === "AUTO_QUICK_RELEASE"[\s\S]*?\? "自动快泄"/,
+        "全通道自动快泄应在六个测点显示任务");
+assert.match(script, /class="task-label">无任务<\/span>/,
+        "示意图每个测点应有独立任务标签");
+const stateLabelsSource = script.slice(script.indexOf("const plcRunStateLabels ="),
+        script.indexOf("const parameterRows ="));
+const stateLabels = vm.runInNewContext(`${stateLabelsSource}\nJSON.stringify(plcRunStateLabels)`);
+assert.deepEqual(Object.keys(JSON.parse(stateLabels)).map(Number),
+        [0, 10, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100], "PLC 状态码不得遗漏");
+assert.match(script, /const running = plcRunStateCode == null \|\| plcRunStateCode === 30/,
+        "只有 PLC 反馈运行中才显示动作箭头");
 
 const syncStart = script.indexOf("function syncCurrentRun()");
 const syncEnd = script.indexOf("function subscribeRealtime", syncStart);

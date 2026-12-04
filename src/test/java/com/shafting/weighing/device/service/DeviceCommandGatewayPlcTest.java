@@ -20,6 +20,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.times;
 
 /** PLC 模式命令顺序测试。 */
 class DeviceCommandGatewayPlcTest {
@@ -52,6 +53,53 @@ class DeviceCommandGatewayPlcTest {
         InOrder order = inOrder(client);
         order.verify(client).pulse("%DB100.DBX0.1:BOOL");
         order.verify(client).awaitInt("%DB101.DBW2:INT", 0, properties.getFeedbackTimeoutMs());
+    }
+
+    @Test
+    void shouldConfirmCommandsWithNewGlobalStateCodes() {
+        PlcProperties properties = plcProperties();
+        properties.setFeedbackRunState("run-state");
+        properties.setFeedbackAction("action");
+        S7PlcClient client = mock(S7PlcClient.class);
+        DeviceCommandGateway gateway = new DeviceCommandGateway(properties, client);
+
+        gateway.sendManualStart("TAIL_SHAFT");
+        gateway.sendAutomaticStart("TAIL_SHAFT");
+        gateway.sendAscending("TAIL_SHAFT");
+        gateway.sendPause("TAIL_SHAFT");
+        gateway.sendResume("TAIL_SHAFT");
+        gateway.sendStop("TAIL_SHAFT");
+
+        verify(client, times(2)).pulse("%DB100.DBX0.3:BOOL");
+        InOrder order = inOrder(client);
+        order.verify(client).awaitInt("action", 0, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("run-state", 25, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("action", 0, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("run-state", 25, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("action", 10, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("run-state", 30, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("run-state", 50, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("run-state", 30, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("run-state", 70, properties.getFeedbackTimeoutMs());
+    }
+
+    @Test
+    void shouldConfirmRemainingTaskTypeCodes() {
+        PlcProperties properties = plcProperties();
+        properties.setFeedbackRunState("run-state");
+        properties.setFeedbackAction("task-type");
+        S7PlcClient client = mock(S7PlcClient.class);
+        DeviceCommandGateway gateway = new DeviceCommandGateway(properties, client);
+
+        gateway.sendDescending("TAIL_SHAFT");
+        gateway.sendQuickRelease("TAIL_SHAFT");
+        gateway.sendAutomaticQuickRelease("TAIL_SHAFT");
+        gateway.sendStop("TAIL_SHAFT");
+
+        verify(client).awaitInt("task-type", 20, properties.getFeedbackTimeoutMs());
+        verify(client).awaitInt("task-type", 30, properties.getFeedbackTimeoutMs());
+        verify(client).awaitInt("task-type", 50, properties.getFeedbackTimeoutMs());
+        verify(client).awaitInt("task-type", 0, properties.getFeedbackTimeoutMs());
     }
 
     @Test
@@ -123,6 +171,68 @@ class DeviceCommandGatewayPlcTest {
         verify(client).writeValues(writes.capture());
         assertThat(writes.getValue()).containsExactly(
                 Map.entry("%DB100.DBD204:REAL", 0.25F));
+    }
+
+    @Test
+    void shouldBindTaskNumberBeforeAutomaticTestPulse() {
+        PlcProperties properties = plcProperties();
+        properties.setTaskNoRequest("request-task");
+        properties.setTaskNoFeedback("batch-task");
+        properties.setBatchChannel("batch-channel");
+        properties.setUpValidCount("up-count");
+        properties.setDownValidCount("down-count");
+        properties.setFeedbackRunState("run-state");
+        properties.setFeedbackAction("action");
+        S7PlcClient client = mock(S7PlcClient.class);
+        when(client.readObjects(anyMap())).thenReturn(Map.of("taskNo", "TASK-A"),
+                Map.of("taskNo", "TASK-A", "channel", 1, "upCount", 0, "downCount", 0));
+
+        new DeviceCommandGateway(properties, client).sendAutomaticTest("TAIL_SHAFT", "TASK-A");
+
+        InOrder order = inOrder(client);
+        order.verify(client).writeValues(Map.of("request-task", "TASK-A"));
+        order.verify(client).readObjects(anyMap());
+        order.verify(client).pulse("%DB100.DBX1.0:BOOL");
+        order.verify(client).awaitInt("run-state", 30, properties.getFeedbackTimeoutMs());
+        order.verify(client).awaitInt("action", 40, properties.getFeedbackTimeoutMs());
+        order.verify(client).readObjects(anyMap());
+    }
+
+    @Test
+    void shouldRejectAutomaticTestWhenTaskNumberReadBackDiffers() {
+        PlcProperties properties = plcProperties();
+        properties.setTaskNoRequest("request-task");
+        S7PlcClient client = mock(S7PlcClient.class);
+        when(client.readObjects(anyMap())).thenReturn(Map.of("taskNo", "OLD-TASK"));
+
+        assertThatThrownBy(() -> new DeviceCommandGateway(properties, client)
+                .sendAutomaticTest("TAIL_SHAFT", "TASK-A"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("任务编号");
+        verify(client, never()).pulse("%DB100.DBX1.0:BOOL");
+    }
+
+    @Test
+    void shouldClearOldAcknowledgementBeforePublishingNewTaskAndSequence() {
+        PlcProperties properties = plcProperties();
+        properties.setTaskNoFeedback("batch-task");
+        properties.setBatchChannel("batch-channel");
+        properties.setUpValidCount("up-count");
+        properties.setDownValidCount("down-count");
+        properties.setAckTaskNo("ack-task");
+        properties.setAckSequence("ack-sequence");
+        S7PlcClient client = mock(S7PlcClient.class);
+        when(client.readObjects(anyMap())).thenReturn(
+                Map.of("taskNo", "TASK-A", "channel", 1, "upCount", 3, "downCount", 2),
+                Map.of("taskNo", "TASK-A", "sequence", 5));
+
+        new DeviceCommandGateway(properties, client).ackBatch("TASK-A", 5);
+
+        InOrder order = inOrder(client);
+        order.verify(client).readObjects(anyMap());
+        order.verify(client).writeValues(Map.of("ack-sequence", 0));
+        order.verify(client).writeValues(Map.of("ack-task", "TASK-A"));
+        order.verify(client).writeValues(Map.of("ack-sequence", 5));
+        order.verify(client).readObjects(anyMap());
     }
 
     private PlcProperties plcProperties() {

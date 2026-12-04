@@ -52,7 +52,8 @@ class PhaseSixIntegrationTest {
         controlStateService.resetControls();
         jdbcTemplate.update("UPDATE alarm_event SET status = 'CLOSED'");
         jdbcTemplate.update("UPDATE test_config_point SET max_displacement = 0.40, "
-                + "manual_target_displacement = 0.20, pressure_interval_mpa = 1, hold_seconds = 1");
+                + "manual_target_displacement = 0.20, pressure_interval_mpa = 1, hold_seconds = 1, "
+                + "standard_force = 100, motor_rpm = 1200");
     }
 
     @Test
@@ -119,8 +120,13 @@ class PhaseSixIntegrationTest {
     @Test
     @WithMockUser(username = "operator", roles = "OPERATOR")
     void shouldPauseResumeStopAndRestartAutomaticActions() throws Exception {
+        int taskCountBeforeEnable = count("test_task");
         execute("AUTO_CONNECT", "FLYWHEEL", null);
         execute("ZERO_DISPLACEMENT", "FLYWHEEL", null);
+        executeExpectingConflict("AUTO_TEST_START", "FLYWHEEL", null);
+        JsonNode ready = execute("AUTO_ENABLE", "FLYWHEEL", null);
+        assertThat(channel(ready, "FLYWHEEL").path("automaticStarted").asBoolean()).isTrue();
+        assertThat(count("test_task")).isEqualTo(taskCountBeforeEnable);
         JsonNode running = execute("AUTO_TEST_START", "FLYWHEEL", null);
         long runId = channel(running, "FLYWHEEL").path("runId").asLong();
 
@@ -146,6 +152,7 @@ class PhaseSixIntegrationTest {
     void shouldRejectAutomaticTestWithoutPressureInterval() throws Exception {
         jdbcTemplate.update("UPDATE test_config_point SET pressure_interval_mpa = 0 WHERE point_id = 4");
         execute("AUTO_CONNECT", "FLYWHEEL", null);
+        execute("AUTO_ENABLE", "FLYWHEEL", null);
         execute("ZERO_DISPLACEMENT", "FLYWHEEL", null);
 
         executeExpectingConflict("AUTO_TEST_START", "FLYWHEEL", null);

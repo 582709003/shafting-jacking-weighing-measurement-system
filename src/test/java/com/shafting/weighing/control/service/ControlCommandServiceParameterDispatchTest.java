@@ -19,10 +19,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.inOrder;
@@ -60,7 +62,24 @@ class ControlCommandServiceParameterDispatchTest {
     }
 
     @Test
+    void shouldRejectPlcCommandBeforeFirstStateFeedback() {
+        assertThatThrownBy(() -> service.execute(command(ControlDto.CommandType.MANUAL_CONNECT), "operator"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("尚未同步");
+        verify(deviceGateway, never()).connectMode(anyString(), any());
+    }
+
+    @Test
+    void shouldRejectNewControlCommandDuringPlcEmergencyStop() {
+        stateService.synchronizePlcFeedback("TAIL_SHAFT", 0, 0, 100);
+
+        assertThatThrownBy(() -> service.execute(command(ControlDto.CommandType.MANUAL_CONNECT), "operator"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("PLC 状态");
+        verify(deviceGateway, never()).connectMode(anyString(), any());
+    }
+
+    @Test
     void shouldWriteManualTargetOnlyWhenAscending() {
+        stateService.synchronizePlcFeedback("TAIL_SHAFT", 0, 0, 10);
         service.execute(command(ControlDto.CommandType.MANUAL_CONNECT), "operator");
         service.execute(command(ControlDto.CommandType.MANUAL_ENABLE), "operator");
         service.execute(command(ControlDto.CommandType.ZERO_DISPLACEMENT), "operator");
@@ -76,12 +95,14 @@ class ControlCommandServiceParameterDispatchTest {
 
     @Test
     void shouldWriteAutomaticControlParametersBeforeStartingTask() {
+        stateService.synchronizePlcFeedback("TAIL_SHAFT", 0, 0, 10);
         TaskDto.TaskResponse idle = task("IDLE");
         TaskDto.TaskResponse running = task("RUNNING");
         when(taskService.createAutomaticControlTask(any(), anyString(), anyString(), anyString()))
                 .thenReturn(idle);
         when(taskService.command(any(), any())).thenReturn(running);
         service.execute(command(ControlDto.CommandType.AUTO_CONNECT), "operator");
+        service.execute(command(ControlDto.CommandType.AUTO_ENABLE), "operator");
         service.execute(command(ControlDto.CommandType.ZERO_DISPLACEMENT), "operator");
 
         service.execute(command(ControlDto.CommandType.AUTO_TEST_START), "operator");

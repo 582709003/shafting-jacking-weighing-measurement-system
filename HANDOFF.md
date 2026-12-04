@@ -1,5 +1,27 @@
 # 轴系顶升称重测量系统——上下文迁移交接
 
+## 2026-12-04 当前会话补充
+
+- 收到 PLC 自动测试完成反馈后，`PlcPollingService.handleValues` 重新读取批次头并再次调用 `PlcBatchImporter.importPublished`；导入器在完成态对末次批次有效数量再核对，若读取期间仍新增记录则保持任务未完成并由下轮继续补读。PLC 必须先发布最终记录和数量再反馈完成。
+- 工作页全通道自动快泄区增加独立暂停/继续和停止按钮，沿用 `AUTO_PAUSE`、`AUTO_RESUME`、`AUTO_STOP`；自动测试的暂停/停止按钮只作用于测试。改动位于 `index.html`、`app.js`、`styles.css` 及控制面板 Node 检查。
+- 本次还包含上一轮未收尾的自动启动、任务编码与示意图调整。保留现有未提交改动和未跟踪的 TIA 压缩包；真实 PLC 点位及程序仍待工程师回填、审核和联调。
+- 验证：Maven 全量 105 个测试通过，两个 Node 检查、JavaScript 语法检查及 `git diff --check` 通过。实机验收仍待 PLC 工程师回填点位和联调。
+
+## 2026-12-03 当前会话补充
+
+- 用户确认 `CurrentAction` 原反馈点替换为任务编码 0/10/20/30/40/50，自动模式复用 `%DB100.DBX0.3` 启动脉冲并在 `RunState=25 READY`、任务 `0 NONE` 后允许自动测试和全通道快泄。代码新增 `AUTO_ENABLE`、`automaticStarted`，并将示意图其他通道状态改为“待机”，每个通道增加任务名称/“无任务”。真实 PLC 程序和地址仍待工程师实现与联调。
+- 工作页已增加手动上升向上、手动下降向下的油缸箭头动画，暂停后关闭动画，减少动画偏好下保留静态箭头。用户已确认将 PLC 单个全局 `RunState 0..4` 替换为 0/10/20/25/30/40/50/60/70/80/90/100，仅当前通道在示意图下显示状态，其他通道保留“在线”；代码与 PLC 整改清单已按此更新，地址仍待回填。
+- 当前实现入口：`ControlDto.PlcRunState`、`ControlStateService.synchronizePlcFeedback`、`DeviceCommandGateway` 各命令应答、`PlcPollingService` 完成/故障判定，以及 `app.js` 的 `renderShaftVisual`。真实 PLC 首次状态反馈前禁止控制命令；全量 Maven 测试、两个 Node 检查、JS 语法检查和差异检查已通过，尚无实机验收。
+- PLC 自动测试采样已由“最新序号＋即时值”改为“任务编号绑定＋上/下降历史缓冲区补读”：任务编号在脉冲前写入，轮询按有效数量读取缺失记录，逐页校验批次和序号，数据库保存后确认，完成反馈必须等待补齐。相关入口为 `DeviceCommandGateway.sendAutomaticTest/readBatchHeader/readBatchSample/ackBatch`、`PlcBatchImporter.importPublished`、`PlcPollingService.handleValues`。
+- PLC 新增点位均为空配置并在真实模式启动时强制校验；未修改 TIA 离线导出或猜测地址。PLC 工程师需按 `docs/PLC与平台通讯接口整改清单.md` 第 9 节实现并回填；现有 DB6 力值数组断电不保留，须核定。模拟器不依赖新点位。
+- 当前工作基线为 `10310f9`；此前未提交的 V1.3 试验改动保存在 `stash@{0}`，本次未恢复或修改。
+- 工作页把“当前通道自动测试”和“全部通道自动快泄”分开展示。后者在独立全局操作区，点击后以原生对话框确认，确认才发送原有 `AUTO_QUICK_RELEASE` 命令；运行中暂停、继续、停止文案明确作用范围。
+- 同日较早的全局快泄交互改动仅涉及原生前端与 Node 检查；随后本次自动采样批次补读改动涉及 Java 后端和 PLC 待回填点位配置。数据库表结构及现有 DB100/DB12 固定地址未改。
+- 已将批次头读取失败归为 PLC 通信报警。全量 Maven 测试、两个 Node 检查、JavaScript 语法检查及 `git diff --check` 均通过；真实 PLC 联调尚未进行。
+- 待办：浏览器验收确认和取消交互；PLC 工程师核实 `%DB100.DBX1.1` 的真实通道覆盖、顺序及安全联锁。现阶段页面不展示未经验证的顺序或进度。
+
+以下原有章节是此前的历史交接快照；其中“当前基线”和“工作区状态”以本节及实时 Git 状态为准。
+
 > 生成时间：2026-11-19（Asia/Shanghai）
 > 项目目录：`C:\my files\idea project\shafting-jacking-weighing-measurement-system`
 > 当前分支：`master`

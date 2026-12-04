@@ -52,6 +52,9 @@ class ControlStateServiceTest {
         service.connectMode("TAIL_SHAFT", ControlDto.ControlMode.MANUAL);
         service.startManual("TAIL_SHAFT");
 
+        assertThatThrownBy(() -> service.connectMode("TAIL_SHAFT", ControlDto.ControlMode.AUTO))
+                .isInstanceOf(ResponseStatusException.class);
+        service.disconnectMode("TAIL_SHAFT", ControlDto.ControlMode.MANUAL);
         service.connectMode("TAIL_SHAFT", ControlDto.ControlMode.AUTO);
 
         ControlDto.ChannelState channel = service.channel("TAIL_SHAFT");
@@ -99,6 +102,7 @@ class ControlStateServiceTest {
         assertThatThrownBy(() -> service.beginAction("TAIL_SHAFT", ControlDto.ChannelAction.AUTO_TEST,
                 null, true)).isInstanceOf(ResponseStatusException.class);
 
+        service.startAutomatic("TAIL_SHAFT");
         service.markZeroed("TAIL_SHAFT");
         service.beginAction("TAIL_SHAFT", ControlDto.ChannelAction.AUTO_TEST, null, true);
         service.finishAction("TAIL_SHAFT", null);
@@ -110,6 +114,9 @@ class ControlStateServiceTest {
     @Test
     void shouldPauseResumeAndStopAutomaticQuickRelease() {
         service.connectMode("TAIL_SHAFT", ControlDto.ControlMode.AUTO);
+        assertThatThrownBy(() -> service.connectAutoQuickRelease("TAIL_SHAFT"))
+                .isInstanceOf(ResponseStatusException.class);
+        service.startAutomatic("TAIL_SHAFT");
         service.connectAutoQuickRelease("TAIL_SHAFT");
 
         service.pauseAutoQuickRelease();
@@ -143,10 +150,90 @@ class ControlStateServiceTest {
     void shouldIgnoreOrdinaryPlcFeedbackWhileAlarmIsLocked() {
         service.alarmStop();
 
-        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 2, 1);
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 10, 30);
 
         assertThat(service.snapshot().alarmLocked()).isTrue();
         assertThat(service.channel("TAIL_SHAFT").mode()).isEqualTo(ControlDto.ControlMode.OFF);
         assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.IDLE);
+    }
+
+    @Test
+    void shouldExposeGlobalPlcStateAndKeepReadyPermissionWithoutAnAction() {
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 0, 25);
+
+        assertThat(service.snapshot().plcRunStateCode()).isEqualTo(25);
+        assertThat(service.channel("TAIL_SHAFT").manualStarted()).isTrue();
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.IDLE);
+
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 10, 50);
+        assertThat(service.channel("TAIL_SHAFT").paused()).isTrue();
+
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 0, 70);
+        assertThat(service.channel("TAIL_SHAFT").manualStarted()).isFalse();
+    }
+
+    @Test
+    void shouldDecodeNewTaskCodesAndAutomaticReadyPermission() {
+        service.synchronizePlcFeedback("TAIL_SHAFT", 2, 0, 25);
+        assertThat(service.channel("TAIL_SHAFT").automaticStarted()).isTrue();
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.IDLE);
+
+        service.synchronizePlcFeedback("TAIL_SHAFT", 2, 40, 30);
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.AUTO_TEST);
+
+        service.synchronizePlcFeedback("TAIL_SHAFT", 2, 50, 30);
+        assertThat(service.snapshot().globalAction()).isEqualTo(ControlDto.GlobalAction.AUTO_QUICK_RELEASE);
+
+        service.synchronizePlcFeedback("TAIL_SHAFT", 2, 0, 70);
+        assertThat(service.channel("TAIL_SHAFT").automaticStarted()).isFalse();
+    }
+
+    @Test
+    void shouldLockChannelAndModeAfterAutomaticStartUntilDisconnect() {
+        service.connectMode("TAIL_SHAFT", ControlDto.ControlMode.AUTO);
+        service.startAutomatic("TAIL_SHAFT");
+
+        assertThatThrownBy(() -> service.connectMode("INTERMEDIATE_1", ControlDto.ControlMode.AUTO))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.connectMode("TAIL_SHAFT", ControlDto.ControlMode.MANUAL))
+                .isInstanceOf(ResponseStatusException.class);
+
+        service.disconnectMode("TAIL_SHAFT", ControlDto.ControlMode.AUTO);
+        service.connectMode("INTERMEDIATE_1", ControlDto.ControlMode.AUTO);
+        assertThat(service.channel("INTERMEDIATE_1").mode()).isEqualTo(ControlDto.ControlMode.AUTO);
+    }
+
+    @Test
+    void shouldDecodeAllManualTaskCodesFromPlc() {
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 10, 30);
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.ASCENDING);
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 20, 30);
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.DESCENDING);
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 30, 30);
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.MANUAL_QUICK_RELEASE);
+    }
+
+    @Test
+    void shouldClearPreviousChannelPermissionWhenPlcSelectsAnotherChannel() {
+        service.synchronizePlcFeedback("TAIL_SHAFT", 2, 0, 25);
+        service.synchronizePlcFeedback("INTERMEDIATE_1", 2, 0, 25);
+
+        assertThat(service.channel("TAIL_SHAFT").mode()).isEqualTo(ControlDto.ControlMode.OFF);
+        assertThat(service.channel("TAIL_SHAFT").automaticStarted()).isFalse();
+        assertThat(service.channel("INTERMEDIATE_1").automaticStarted()).isTrue();
+    }
+
+    @Test
+    void shouldStopShowingActionOnTerminalOrEmergencyFeedback() {
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 10, 30);
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.ASCENDING);
+
+        service.synchronizePlcFeedback("TAIL_SHAFT", 1, 10, 100);
+        assertThat(service.snapshot().plcRunStateCode()).isEqualTo(100);
+        assertThat(service.channel("TAIL_SHAFT").action()).isEqualTo(ControlDto.ChannelAction.IDLE);
+        assertThat(service.channel("TAIL_SHAFT").manualStarted()).isFalse();
+
+        assertThatThrownBy(() -> service.synchronizePlcFeedback("TAIL_SHAFT", 1, 0, 4))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("未知 PLC RunState");
     }
 }

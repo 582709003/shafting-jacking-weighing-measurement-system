@@ -42,10 +42,34 @@ public class PlcProperties {
     private String feedbackRunState;
     /** PLC 反馈的自动流程阶段，INT；PLC 模式必填。 */
     private String feedbackProcessStage;
-    /** PLC 自动采样序号，DINT；PLC 模式必填。 */
-    private String feedbackSampleSequence;
     /** PLC 故障编码，INT；PLC 模式必填。 */
     private String feedbackFaultCode;
+    /** 平台写入的新任务编号 STRING 点；PLC 模式必填。 */
+    private String taskNoRequest;
+    /** PLC 锁存并回显的当前批次任务编号 STRING 点；PLC 模式必填。 */
+    private String taskNoFeedback;
+    /** PLC 锁存的批次通道 INT 点；PLC 模式必填。 */
+    private String batchChannel;
+    /** PLC 上升数组有效条数 INT 点；最后写入，范围 0～101。 */
+    private String upValidCount;
+    /** PLC 下降数组有效条数 INT 点；最后写入，范围 0～101。 */
+    private String downValidCount;
+    /** 平台确认点所属的任务编号 STRING；PLC 只接受与当前批次一致的确认。 */
+    private String ackTaskNo;
+    /** 平台已持久化的最高连续序号 DINT 确认点。 */
+    private String ackSequence;
+    /** 上升记录序号 DINT 地址模板，使用 {index} 表示 0～100 索引。 */
+    private String upSequenceTemplate;
+    /** 上升位移 REAL 地址模板，单位 mm。 */
+    private String upDisplacementTemplate;
+    /** 上升顶升力 REAL 地址模板，单位 kN。 */
+    private String upForceTemplate;
+    /** 下降记录序号 DINT 地址模板，使用 {index} 表示 0～100 索引。 */
+    private String downSequenceTemplate;
+    /** 下降位移 REAL 地址模板，单位 mm。 */
+    private String downDisplacementTemplate;
+    /** 下降顶升力 REAL 地址模板，单位 kN。 */
+    private String downForceTemplate;
     /** 各通道独立位移清零 BOOL 命令点。 */
     private Map<String, String> zeroDisplacement = new LinkedHashMap<>();
     /** PLC 模式启动前校验现场必须提供的连接、反馈和清零点位，禁止使用猜测地址。 */
@@ -63,8 +87,23 @@ public class PlcProperties {
         requireText(feedbackAction, "app.plc.feedback-action");
         requireText(feedbackRunState, "app.plc.feedback-run-state");
         requireText(feedbackProcessStage, "app.plc.feedback-process-stage");
-        requireText(feedbackSampleSequence, "app.plc.feedback-sample-sequence");
         requireText(feedbackFaultCode, "app.plc.feedback-fault-code");
+        requireText(taskNoRequest, "app.plc.task-no-request");
+        requireText(taskNoFeedback, "app.plc.task-no-feedback");
+        if (taskNoRequest.equals(taskNoFeedback)) {
+            throw new IllegalStateException("PLC 任务编号写入点与批次回显点必须不同");
+        }
+        requireText(batchChannel, "app.plc.batch-channel");
+        requireText(upValidCount, "app.plc.up-valid-count");
+        requireText(downValidCount, "app.plc.down-valid-count");
+        requireText(ackTaskNo, "app.plc.ack-task-no");
+        requireText(ackSequence, "app.plc.ack-sequence");
+        requireTemplate(upSequenceTemplate, "app.plc.up-sequence-template");
+        requireTemplate(upDisplacementTemplate, "app.plc.up-displacement-template");
+        requireTemplate(upForceTemplate, "app.plc.up-force-template");
+        requireTemplate(downSequenceTemplate, "app.plc.down-sequence-template");
+        requireTemplate(downDisplacementTemplate, "app.plc.down-displacement-template");
+        requireTemplate(downForceTemplate, "app.plc.down-force-template");
         for (String pointCode : PlcPointCodes.ALL) {
             requireText(zeroDisplacement.get(pointCode), "app.plc.zero-displacement." + pointCode);
         }
@@ -73,6 +112,13 @@ public class PlcProperties {
     private void requireText(String value, String propertyName) {
         if (value == null || value.isBlank()) {
             throw new IllegalStateException("PLC 模式缺少必填配置：" + propertyName);
+        }
+    }
+
+    private void requireTemplate(String value, String propertyName) {
+        requireText(value, propertyName);
+        if (!value.contains("{index}")) {
+            throw new IllegalStateException("PLC 样本地址模板缺少 {index}：" + propertyName);
         }
     }
 
@@ -110,10 +156,34 @@ public class PlcProperties {
     public void setFeedbackRunState(String value) { feedbackRunState = value; }
     public String getFeedbackProcessStage() { return feedbackProcessStage; }
     public void setFeedbackProcessStage(String value) { feedbackProcessStage = value; }
-    public String getFeedbackSampleSequence() { return feedbackSampleSequence; }
-    public void setFeedbackSampleSequence(String value) { feedbackSampleSequence = value; }
     public String getFeedbackFaultCode() { return feedbackFaultCode; }
     public void setFeedbackFaultCode(String value) { feedbackFaultCode = value; }
+    public String getTaskNoRequest() { return taskNoRequest; }
+    public void setTaskNoRequest(String value) { taskNoRequest = value; }
+    public String getTaskNoFeedback() { return taskNoFeedback; }
+    public void setTaskNoFeedback(String value) { taskNoFeedback = value; }
+    public String getBatchChannel() { return batchChannel; }
+    public void setBatchChannel(String value) { batchChannel = value; }
+    public String getUpValidCount() { return upValidCount; }
+    public void setUpValidCount(String value) { upValidCount = value; }
+    public String getDownValidCount() { return downValidCount; }
+    public void setDownValidCount(String value) { downValidCount = value; }
+    public String getAckTaskNo() { return ackTaskNo; }
+    public void setAckTaskNo(String value) { ackTaskNo = value; }
+    public String getAckSequence() { return ackSequence; }
+    public void setAckSequence(String value) { ackSequence = value; }
+    public String getUpSequenceTemplate() { return upSequenceTemplate; }
+    public void setUpSequenceTemplate(String value) { upSequenceTemplate = value; }
+    public String getUpDisplacementTemplate() { return upDisplacementTemplate; }
+    public void setUpDisplacementTemplate(String value) { upDisplacementTemplate = value; }
+    public String getUpForceTemplate() { return upForceTemplate; }
+    public void setUpForceTemplate(String value) { upForceTemplate = value; }
+    public String getDownSequenceTemplate() { return downSequenceTemplate; }
+    public void setDownSequenceTemplate(String value) { downSequenceTemplate = value; }
+    public String getDownDisplacementTemplate() { return downDisplacementTemplate; }
+    public void setDownDisplacementTemplate(String value) { downDisplacementTemplate = value; }
+    public String getDownForceTemplate() { return downForceTemplate; }
+    public void setDownForceTemplate(String value) { downForceTemplate = value; }
     public Map<String, String> getZeroDisplacement() { return zeroDisplacement; }
     public void setZeroDisplacement(Map<String, String> value) { zeroDisplacement = value; }
 

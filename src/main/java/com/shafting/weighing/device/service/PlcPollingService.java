@@ -1,11 +1,12 @@
 package com.shafting.weighing.device.service;
 
 import com.shafting.weighing.alarm.service.AlarmService;
+import com.shafting.weighing.control.dto.ControlDto;
 import com.shafting.weighing.control.service.ControlStateService;
 import com.shafting.weighing.device.config.PlcProperties;
+import com.shafting.weighing.device.dto.PlcBatchDto;
 import com.shafting.weighing.device.dto.RealtimeSnapshot;
-import com.shafting.weighing.device.entity.MeasurementSample;
-import com.shafting.weighing.device.mapper.MeasurementSampleMapper;
+import com.shafting.weighing.task.dto.TaskDto;
 import com.shafting.weighing.task.entity.TestRun;
 import com.shafting.weighing.task.mapper.TestRunMapper;
 import com.shafting.weighing.task.service.MeasurementTaskService;
@@ -19,13 +20,12 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * PLC 模式下的状态、传感器和稳定采样轮询服务。
  *
- * <p>S7-1200 不使用订阅。本服务每个周期批量读取反馈及六通道实时值；只有 PLC 采样序号递增时
- * 才保存自动测试采样，并且先保存最后一个采样，再处理完成状态。</p>
+ * <p>S7-1200 不使用订阅。本服务轮询反馈和六通道实时值，按 PLC 批次有效数量补读历史样本；
+ * 全部样本入库并确认后才处理自动测试完成状态。</p>
  */
 @Component
 public class PlcPollingService {
@@ -37,18 +37,17 @@ public class PlcPollingService {
     private final PlcProperties properties;
     private final DeviceCommandGateway deviceGateway;
     private final ControlStateService stateService;
-    private final MeasurementSampleMapper sampleMapper;
+    private final PlcBatchImporter batchImporter;
     private final TestRunMapper runMapper;
     private final MeasurementTaskService taskService;
     private final RealtimeStateStore realtimeStateStore;
     private final RealtimePublisher realtimePublisher;
     private final AlarmService alarmService;
-    private final Map<Long, Integer> lastStageByRun = new ConcurrentHashMap<>();
 
     public PlcPollingService(PlcProperties properties,
                              DeviceCommandGateway deviceGateway,
                              ControlStateService stateService,
-                             MeasurementSampleMapper sampleMapper,
+                             PlcBatchImporter batchImporter,
                              TestRunMapper runMapper,
                              MeasurementTaskService taskService,
                              RealtimeStateStore realtimeStateStore,
@@ -57,7 +56,7 @@ public class PlcPollingService {
         this.properties = properties;
         this.deviceGateway = deviceGateway;
         this.stateService = stateService;
-        this.sampleMapper = sampleMapper;
+        this.batchImporter = batchImporter;
         this.runMapper = runMapper;
         this.taskService = taskService;
         this.realtimeStateStore = realtimeStateStore;
@@ -72,8 +71,10 @@ public class PlcPollingService {
             return;
         }
         Map<String, BigDecimal> values;
+        PlcBatchDto.Header batch;
         try {
             values = deviceGateway.readFeedback(allPollingAddresses());
+            batch = deviceGateway.readBatchHeader();
             alarmService.updatePlcSignal(COMMUNICATION_ALARM, false, "S7-1200", "PLC 通讯已恢复");
         } catch (RuntimeException exception) {
             LOGGER.warn("PLC 轮询失败：{}", exception.getMessage());
@@ -86,7 +87,7 @@ public class PlcPollingService {
             return;
         }
         try {
-            handleValues(values);
+            handleValues(values, batch);
             alarmService.updatePlcSignal(PROCESSING_ALARM, false, "Java 数据处理", "PLC 数据处理已恢复");
         } catch (RuntimeException exception) {
             LOGGER.error("PLC 反馈处理失败", exception);
@@ -99,13 +100,13 @@ public class PlcPollingService {
         }
     }
 
-    private void handleValues(Map<String, BigDecimal> values) {
+    private void handleValues(Map<String, BigDecimal> values, PlcBatchDto.Header batch) {
         int selectedChannel = intValue(values, "selectedChannel");
         int mode = intValue(values, "mode");
         int action = intValue(values, "action");
         int runState = intValue(values, "runState");
+        ControlDto.PlcRunState plcRunState = ControlDto.PlcRunState.fromCode(runState);
         int processStage = intValue(values, "processStage");
-        long sequence = longValue(values, "sampleSequence");
         int faultCode = intValue(values, "faultCode");
         String selectedPoint = PlcPointCatalog.pointCode(selectedChannel);
 
@@ -113,46 +114,61 @@ public class PlcPollingService {
         Long previousRunId = stateService.activeRunId();
         String previousPointCode = stateService.activePointCode();
         stateService.synchronizePlcFeedback(selectedPoint, mode, action, runState);
+        synchronizeAlarmSignals(values);
         Long activeRunId = previousRunId == null ? stateService.activeRunId() : previousRunId;
         String activePointCode = previousPointCode == null ? stateService.activePointCode() : previousPointCode;
+        TaskDto.TaskResponse task = null;
+        if (activeRunId == null && !batch.taskNo().isBlank()) {
+            // 服务重启后只凭 PLC 锁存任务编号恢复采样关联，不恢复控制启动状态。
+            task = taskService.findRecoverableByTaskNo(batch.taskNo());
+            if (task != null) {
+                activeRunId = task.runId();
+                activePointCode = task.pointCode();
+            }
+        }
         TestRun activeRun = activeRunId == null ? null : runMapper.selectById(activeRunId);
+        if (activeRun != null && task == null) {
+            task = taskService.getTask(activeRun.getTaskId());
+        }
         Instant capturedAt = Instant.now();
 
-        synchronizeAlarmSignals(values);
-
-        Map<String, SensorReading> readings = publishRealtimeValues(values, activeRun, activePointCode,
+        publishRealtimeValues(values, activeRun, activePointCode,
                 runState, processStage, capturedAt);
-        if (activeRun != null && sequence > 0) {
-            SensorReading activeReading = readings.get(activePointCode);
-            persistSampleIfNew(activeRun, sequence, processStage, activeReading);
-            lastStageByRun.put(activeRunId, processStage);
+        boolean completeReady = activeRun != null && batchImporter.importPublished(activeRun,
+                task.taskNo(), PlcPointCatalog.channel(task.pointCode()).channelValue(), batch,
+                plcRunState == ControlDto.PlcRunState.COMPLETED);
+        if (activeRun != null && plcRunState == ControlDto.PlcRunState.COMPLETED) {
+            // 收到完成反馈后重新读取批次头，补齐末次公布的记录再决定能否结单。
+            PlcBatchDto.Header finalBatch = deviceGateway.readBatchHeader();
+            completeReady = batchImporter.importPublished(activeRun, task.taskNo(),
+                    PlcPointCatalog.channel(task.pointCode()).channelValue(), finalBatch, true);
         }
 
-        // 采样必须先于结束状态处理，保证完成反馈同周期携带的最终点不会丢失。
-        if (activeRunId != null && runState == 3) {
+        // PLC 完成反馈不能越过缓冲区补读、序号连续性校验和数据库确认。
+        if (activeRunId != null && plcRunState == ControlDto.PlcRunState.COMPLETED
+                && completeReady && !"STOPPED".equals(task.state())) {
             taskService.completeFromPlc(activeRunId);
-            stateService.finishAction(activePointCode, activeRunId);
-            lastStageByRun.remove(activeRunId);
-        } else if (activeRunId != null && runState == 4) {
+            if (previousRunId != null) {
+                stateService.finishAction(activePointCode, activeRunId);
+            }
+        } else if (activeRunId != null && (plcRunState == ControlDto.PlcRunState.FAULT
+                || plcRunState == ControlDto.PlcRunState.EMERGENCY_STOP)) {
             String code = "PLC_FAULT_" + faultCode;
             taskService.stopFromPlc(activeRunId, code);
             alarmService.activateFromPlc(code, activePointCode, "PLC 自动测试反馈故障，故障码：" + faultCode);
-            lastStageByRun.remove(activeRunId);
         }
     }
 
-    private Map<String, SensorReading> publishRealtimeValues(Map<String, BigDecimal> values,
+    private void publishRealtimeValues(Map<String, BigDecimal> values,
                                                               TestRun activeRun,
                                                               String activePointCode,
                                                               int runState,
                                                               int processStage,
                                                               Instant capturedAt) {
-        Map<String, SensorReading> readings = new LinkedHashMap<>();
         for (String pointCode : PlcPointCatalog.pointCodes()) {
             SensorReading reading = new SensorReading(decimal(values, pointCode + ".displacement"),
                     decimal(values, pointCode + ".force"),
                     intValue(values, pointCode + ".motorRpm"), capturedAt);
-            readings.put(pointCode, reading);
             boolean active = activeRun != null && pointCode.equals(activePointCode);
             RealtimeSnapshot snapshot = new RealtimeSnapshot(
                     active ? activeRun.getId() : null,
@@ -169,29 +185,6 @@ public class PlcPollingService {
             }
             realtimePublisher.publish(snapshot);
         }
-        return readings;
-    }
-
-    private void persistSampleIfNew(TestRun run, long sequence, int processStage, SensorReading reading) {
-        if (reading == null || sampleMapper.countByRunAndSequence(run.getId(), sequence) > 0) {
-            return;
-        }
-        MeasurementSample sample = new MeasurementSample();
-        sample.setRunId(run.getId());
-        sample.setPointId(run.getPointId());
-        sample.setStage(sampleStage(run.getId(), processStage));
-        sample.setSequenceNo(sequence);
-        sample.setCapturedAt(reading.capturedAt());
-        sample.setForceKn(reading.forceKn().setScale(1, RoundingMode.HALF_UP));
-        sample.setDisplacementMm(reading.displacementMm().setScale(2, RoundingMode.HALF_UP));
-        sample.setRawPayloadJson("{\"source\":\"PLC\"}");
-        sample.setValid(1);
-        sampleMapper.insert(sample);
-    }
-
-    private String sampleStage(Long runId, int stage) {
-        int effectiveStage = stage == 5 ? lastStageByRun.getOrDefault(runId, 3) : stage;
-        return effectiveStage == 1 || effectiveStage == 2 ? "LIFTING" : "LOWERING";
     }
 
     private Map<String, String> allPollingAddresses() {
@@ -201,7 +194,6 @@ public class PlcPollingService {
         addresses.put("action", properties.getFeedbackAction());
         addresses.put("runState", properties.getFeedbackRunState());
         addresses.put("processStage", properties.getFeedbackProcessStage());
-        addresses.put("sampleSequence", properties.getFeedbackSampleSequence());
         addresses.put("faultCode", properties.getFeedbackFaultCode());
         for (String pointCode : PlcPointCatalog.pointCodes()) {
             PlcPointCatalog.ChannelTags tags = PlcPointCatalog.channel(pointCode);
@@ -234,16 +226,12 @@ public class PlcPollingService {
         return decimal(values, key).intValue();
     }
 
-    private long longValue(Map<String, BigDecimal> values, String key) {
-        return decimal(values, key).longValue();
-    }
-
     private String runStateName(int state) {
-        return switch (state) {
-            case 1 -> "RUNNING";
-            case 2 -> "PAUSED";
-            case 3 -> "COMPLETED";
-            case 4 -> "STOPPED";
+        return switch (ControlDto.PlcRunState.fromCode(state)) {
+            case RUNNING -> "RUNNING";
+            case PAUSING, PAUSED -> "PAUSED";
+            case COMPLETED -> "COMPLETED";
+            case FAULT, EMERGENCY_STOP, STOPPING, STOPPED -> "STOPPED";
             default -> "IDLE";
         };
     }
