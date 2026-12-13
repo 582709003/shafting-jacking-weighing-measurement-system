@@ -4,10 +4,8 @@ import com.shafting.weighing.curve.dto.CurveDto;
 import com.shafting.weighing.curve.service.CurveFitService;
 
 import jakarta.validation.Valid;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
-import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -15,7 +13,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 /** 曲线拟合与测量结果接口，对应“轴系曲线”“主机曲线”和“显示数值”页面。 */
@@ -146,21 +143,6 @@ public class CurveFitController {
             Authentication authentication) {
         return curveFitService.updateAdjustmentCoefficient(runId, request.adjustmentCoefficient(),
                 authentication.getName());
-    }
-
-    /**
-     * 点击显示数值页“删除结果”时逻辑删除结果和原始采样。
-     * 仅 ADMIN 可操作；任务、运行、曲线修订及审计记录不会删除。
-     *
-     * @param runId 当前通道页面展示的运行主键
-     * @param authentication 当前管理员，用于审计日志
-     * @throws org.springframework.web.server.ResponseStatusException 运行结果不存在时返回 404
-     */
-    @DeleteMapping("/runs/{runId}/result")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    @PreAuthorize("hasRole('ADMIN')")
-    public void deleteResult(@PathVariable Long runId, Authentication authentication) {
-        curveFitService.deleteResult(runId, authentication.getName());
     }
 
     private CurveDto.FitResponse visibleResult(CurveDto.FitResponse response, Authentication authentication) {

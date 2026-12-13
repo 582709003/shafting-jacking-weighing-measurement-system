@@ -211,13 +211,18 @@ CREATE TABLE IF NOT EXISTS alarm_action (
 
 CREATE TABLE IF NOT EXISTS sys_operation_log (
     id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    event_key VARCHAR(64) UNIQUE,
     user_id BIGINT,
     module VARCHAR(32) NOT NULL,
     operation VARCHAR(64) NOT NULL,
     business_id BIGINT,
+    device_source VARCHAR(16),
+    point_code VARCHAR(32),
     result VARCHAR(16) NOT NULL,
     detail_json TEXT,
     operated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
-    CONSTRAINT fk_operation_user FOREIGN KEY (user_id) REFERENCES sys_user (id)
+    CONSTRAINT fk_operation_user FOREIGN KEY (user_id) REFERENCES sys_user (id),
+    INDEX idx_operation_time (operated_at, id),
+    INDEX idx_operation_filters (module, result, operated_at)
 );
 

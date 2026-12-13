@@ -1,6 +1,111 @@
 # 轴系顶升称重测量系统——上下文迁移交接
 
+## 2026-12-09 拟合线端点精确调整
+
+- `static/prototype/app.js` 的共用曲线图表保留拖动并增加选中、键盘和坐标编辑；两张曲线页面共用。`curve-math.js` 校验 0～200 kN、上端点 0.01 mm 至纵轴上限、下端点 0 mm，按两位小数处理；左右键 0.1 kN、上下键 0.01 mm，Shift 为 10 倍。
+- 管理员可编辑，其他角色只读；修改仍通过原人工拟合保存接口，不改后端或数据库。`prototype.test.mjs` 先补失败用例；浏览器在本地静态页注入示例采样后验证两页交互、越界与权限。真实服务未监听 8080，任务加载与保存回显待运行新版本后按 TODO 复验。
+
+## 2026-12-09 手动实时数值补偿
+
+- 截图显示手动上升状态和油缸箭头正常，但三项实时值仍为 0。已核实 `DeviceSimulator.tickManual` 生成读数，问题在于只广播通道 SSE，工作页此前只对自动运行做 HTTP 补读。
+- `RealtimeStateStore` 新增按通道缓存，`RealtimeController` 新增 `GET /api/points/{pointCode}/realtime`；模拟器手动值与 PLC 轮询值均写入通道缓存。`app.js` 对运行号/通道编码共用无事件 1.5 秒后的定时补读，并校验订阅键防止迟到响应覆盖当前通道。
+- 定向 Java 测试、两个 Node 检查、JS 语法及差异检查通过。本机 8080 无监听；浏览器加载新版本后按 TODO 验收。未修改手动动作控制规则、任务或采样存储。
+
+## 2026-12-09 曲线下拉候选规则调整
+
+- 真实库尾轴任务 `TASK-20261118163104-390A40` 为 `AUTOMATIC/COMPLETED`，但 12 条样本均已失效、当前结果逻辑删除；记录页可见、旧曲线候选不可见。没有对应的删除操作日志，无法确认失效原因。
+- 按最新确认，曲线和测量数值页共用 `GET /api/records/completed`：仅按当前通道、自动测试、已完成筛选，不要求样本或结果；曲线页选中样本不足任务时显示空状态，数值页选中无计算结果任务时清空旧结果并提示。未保留独立候选接口。
+- `PhaseSevenIntegrationTest`、两个 Node 检查、JavaScript 语法和差异检查通过；运行服务加载新代码后浏览器复验见 TODO。
+
+## 2026-12-09 测量记录删除入口调整
+
+- 记录页保持 `AUTOMATIC` 且 `COMPLETED/STOPPED` 的筛选；只有已完成行显示“查看”，ADMIN 对两种结束状态均有“删除”。数值页旧“删除结果”及 `DELETE /api/runs/{runId}/result` 已移除。
+- 新 `DELETE /api/records/{taskId}` 由 `record/service/RecordService.java` 事务处理：任务、关联运行、结果逻辑删除，样本失效；保留曲线修订和审计历史，并记录 `TASK/DELETE`。非 ADMIN 为 403，非已结束自动测试为 409，重复删除为 404。
+- `PhaseFiveIntegrationTest`、`PhaseSevenIntegrationTest`、Node 原型和 JavaScript 语法检查已通过；运行服务须加载新代码，浏览器复验见 TODO。原有未提交工作区改动保留。
+
+## 2026-12-08 测量记录展示范围调整
+
+- 用户当时确认：记录页只展示自动测试中已完成或已停止的任务，结果是否保存不作为条件；此前“仅保存结果后展示”的规则被取代。`RecordMapper` 的分页、计数和导出均按 `mode=AUTOMATIC`、`state IN (COMPLETED, STOPPED)` 过滤；曲线/数值候选接口的后续调整见本文件顶部。
+- `PhaseFiveIntegrationTest` 已覆盖完成、停止与模拟、手动、运行中任务的区分及导出；两个 Node 检查、JavaScript 语法和差异检查通过。需由运行中的服务加载新代码后复验页面。
+
+## 2026-12-08 自动测试运行中实时展示补偿
+
+- 用户新截图显示自动测试已运行但数值仍全 0、步骤 0/4。MySQL 运行 37、38 均 `COMPLETED` 且各保存 10 条样本，模拟器生成和入库正常，问题集中于工作页长连接事件展示。SSE 具体断点仍需浏览器网络面板复核。
+- `RealtimeStateStore.find` 从现有 Redis 快照缓存读取最近一帧；`RealtimeController` 新增 `GET /api/runs/{runId}/realtime`（无缓存 204、运行不存在 404）。`app.js` 在自动运行 SSE 超过 1.5 秒无事件时每秒读取一次，按运行号防止迟到响应覆盖新任务；收到完成状态或切换运行时清理定时器。模拟器采样与 PLC 控制路径未改。测试见 `RealtimeStateStoreTest`、`control-panel.test.js`。
+- 当前 8080 端口的 Java 服务于 22:57 启动，早于 23:06 的实时补偿改动；须重新加载代码后在用户当前 Chrome/Cloudflare 路径复验。不能仅凭模拟器数据库完成判断页面问题已消失。
+- 定向测试及除已知审计测试外的 135 项 Maven 测试、两个 Node 检查、JS 语法和差异检查通过；全量审计测试仍有 Windows 临时目录清理错误。
+
+## 2026-12-08 模拟器自动测试无过程数据
+
+- 现场数据库有一条旧模拟运行在服务重启后仍标为 `RUNNING/HOLDING`；新自动测试的 `START` 被 `MeasurementTaskService.command` 的全局互斥拒绝，因此工作页显示 0/4 且没有模拟数值。此前尝试的实时接口回退方案已按用户要求撤销，未保留。
+- `MeasurementTaskService.stopInterruptedSimulatorRuns` 在模拟器启动时停止遗留的 `RUNNING/PAUSED` 任务，故障码 `SIMULATOR_RESTART`，不删除旧样本；PLC 模式跳过。测试见 `MeasurementTaskRestartRecoveryTest` 和 `SimulatorRestartRecoveryIntegrationTest`。运行服务须重启加载修复版本，现场旧运行可按相同规则清理。
+- 已核实当时 Java 进程启动时间晚于旧运行 26；已在 MySQL 中将该运行及任务停止，活动运行数为 0，旧样本保留。后续 8080 服务于 22:57 重启；除已知审计测试外 133 项 Maven 测试通过，全量 137 项无断言失败，4 项已有审计测试因 Windows 临时目录清理失败报错。
+
+## 2026-12-08 测量数值任务返回后结果恢复
+
+- `app.js` 的 `loadCompletedValueTasks` 原先刷新任务候选后无条件清空结果卡片，即使 `setTaskOptions` 保留了选中运行号，也不会触发 `change` 重载。现按刷新后的任务列表查找原运行：存在则重新读取 `/api/runs/{runId}/result`，缺失才清空。回归用例位于 `src/test/prototype/prototype.test.mjs`。
+
+## 2026-12-08 曲线任务返回后数据恢复
+
+- `app.js` 的 `setupNavigation` 在切回曲线页时重新点击活动通道并调用 `loadCompletedCurveTasks`。原实现的 `setTaskOptions` 保留了下拉框选中值，随后无条件 `clearCurvePage` 清空样本和图；下拉框值未变化，不会触发 `change` 重载。
+- 现按原选中运行号在刷新后的任务列表中查找：存在则调用 `loadCurveTask` 重新读取样本和已保存拟合，缺失才清空。轴系曲线与 1# / 2# 曲线共用该逻辑。执行用例在 `src/test/prototype/prototype.test.mjs`。
+
+## 2026-12-08 工作页目标位移不再展示
+
+- 按用户最新要求移除手动模式的目标位移显示，顶部通道提示也不显示目标数值。控制逻辑继续从当前通道轴系设置的 `maxDisplacement` 读取，上升前写入并回读 PLC 既有“顶升距离”点。改动位于 `index.html`、`app.js`、`styles.css` 和前端检查。
+
+## 2026-12-08 手动目标位移调整
+
+- 用户要求手动上升目标值直接读取轴系设置中当前通道的自动目标位移。代码改在 `ControlCommandService.startManual`，仍于每次上升前写入并回读 PLC 原“顶升距离”点。
+- 工作页目标值只读，移除独立保存入口和 `PUT /api/configs/{configId}/points/{pointCode}/manual-target`；旧 `manual_target_displacement` 列及响应字段为兼容保留，不再参与控制。原文档历史段落中“独立手动目标”方案已被此节取代。
+- 定向 Maven 测试、两个 Node 检查、JS 语法和 `git diff --check` 通过；除 `OperationAuditServiceTest` 外的 130 个 Maven 测试通过。全量测试仅有该类 4 个测试在 JUnit 清理 Windows 临时目录时出现 `AccessDeniedException`。
+
+## 2026-12-04 系统实施方案整理
+
+- `docs/system-implementation-plan.md` 已按当前代码重写，覆盖架构、各页面/后端模块、权限、数据模型、PLC 通信、批次采样、报警和审计；旧版关于 Vue/Vite、WebSocket、Redis 会话/锁以及部分数据库表的规划已移除。
+- 仅更新项目文档，保留当前工作区未提交的代码、脚本和 PLC 资料。文档明确区分模拟器可运行、平台侧真实 PLC 接口已接入，以及待 PLC 工程师回填/联调的能力。
+- 当时核对发现记录页未按结果 `SAVED` 过滤；该旧规则已由本文件顶部 2026-12-08 的新规则取代，现按自动测试及结束状态筛选记录列表。
+
+## 2026-12-04 通道 Tab 选轴变更
+
+- 用户确认工作页点击其他通道 Tab 应提交 `SELECT_AXIS` 后端命令，真实 PLC 模式发送对应选轴脉冲；报警锁定或 `AllowSelectAxis` 不许可时不能切换 Tab。复用 DB100 通道选择位和 `CurrentChannel` 回显；确认后前端才更新 Tab，失败保留原页。模拟器也调用后端以校验并记录操作，不发送硬件脉冲；页面首次加载自动展示不下发选轴。
+- 后续发现前端曾仅在 `plcMode=true` 时调用接口，模拟器点击 Tab 无网络请求；已移除该分支，补充两种模式均请求及失败不切换的 Node 测试，并验证模拟器 `SELECT_AXIS` 生成操作日志。Maven 全量 136 个测试和前端检查通过。
+- 代码入口：`ControlCommandService.selectAxis`、`ControlStateService.assertSelectAxisAllowed`、`DeviceCommandGateway.selectAxis`、`app.js` 的 `showWorkChannel` 和通道按钮监听。接通模式继续复核选轴，PLC 需确保重复选轴幂等。Maven 全量 136 个测试、两个 Node 检查、JS 语法和 `git diff --check` 通过；真实 PLC 联调待进行。
+
+## 2026-12-04 报警联锁与操作许可修复
+
+- `ControlCommandService.state()` 在每次状态查询时核对 `alarm_event` 未关闭数量；发现外部入库报警时执行安全停机、撤销启动许可，全部关闭后解除报警锁。`executeLocked()` 在普通命令下发前再次核对，停止保留安全例外。`app.js` 的 PLC 许可叠加原有报警、模式、启动和动作条件，不再覆盖其灰显结果。
+- 演示 SQL `database/demo-alarm-operation-logs.sql` 已在本地 MySQL 插入活动、处理中、已关闭报警各一条及四条模拟操作日志。前两条仍未关闭，会锁定普通控制；展示结束后需由管理员关闭。不要再次盲目插入，脚本为幂等。
+- 回归测试：`PhaseSixIntegrationTest` 外部入库报警联锁和 `control-panel.test.js` 多条件按钮；真实浏览器及 PLC 现场复验待完成。当前工作区保留原有未提交改动。
+- Maven 全量 133 个测试、两个 Node 检查、JavaScript 语法检查及 `git diff --check` 通过。现有运行进程不会自动加载源码变更，部署新版本后再按 TODO 复验。
+
+## 2026-12-04 操作日志模块
+
+- 新增 `audit/controller/OperationLogController.java`、`audit/service/OperationAuditService.java`、`audit/dto/OperationLogDto.java`；页面位于 `static/prototype/index.html` 与 `app.js`。仅 ADMIN、ENGINEER 可查询全部业务操作，支持时间、操作人、模块、结果、来源筛选、分页和步骤详情。
+- 人工控制和直接运行命令经 `OperationAuditService.capture` 独立提交请求后下发；报警人工处理同理。`S7PlcClient` 只在人工请求线程记录参数写入、脉冲和反馈步骤；平台自动采样确认不入操作日志。已认证 403 与参数错误记录为未下发，不保存原始请求体。
+- `database/schema.sql` 增加事件号、来源和通道字段；既有库需备份后执行一次 `database/phase-15-operation-audit.sql`，脚本会按 `ALARM_ACTION_` 唯一事件号补录历史报警动作。普通命令审计不可写时禁止下发；停止安全优先，失败写 `AUDIT_SPOOL_DIR` 补偿文件并定时回灌。数据库和本地磁盘同时故障时只能通过错误日志核查留痕缺口。
+- 相关测试为 `OperationAuditIntegrationTest`、`OperationAuditMigrationTest`、`OperationAuditServiceTest`。独立浏览器已检查静态列表和详情弹窗布局；当前沙箱不能建立测试服务的 loopback 连接，真实 API 浏览器操作和 PLC 验收列入 TODO；保留原工作区未提交改动。
+
+## 2026-12-04 PLC 操作许可接入
+
+- 读取 `docs/轴系顶升系统_PLC与上位机按钮互锁及操作许可设计.md` 后，平台新增 14 个 `OperationPermission` BOOL 待回填配置；`PlcPollingService` 随 PLC 反馈批量读取，`ControlStateService` 保存 3 秒有效快照，`ControlCommandService` 在普通命令入口复核，`app.js` 按许可展示按钮。模拟器仍按原规则。
+- `AllowSelectAxis` 用于接通模式前的实际选轴，并按顶部新决策用于工作页 Tab 选轴；`AllowReset` 接入定向报警复位。许可缺失或过期普通动作不可下发；停止请求在许可失效时保留，安全停机独立。PLC 许可地址和禁止原因码尚无，真实设备不得以模拟结果验收。
+- 普通命令等待 PLC 应答时，停止请求由 `ControlCommandService.execute` 先经 `DeviceCommandGateway.pulseStop` 发送 STOP，再等命令锁完成任务/状态收尾；可能随后重复 STOP，因此 PLC 必须保证 STOP 幂等。现场验收前需核对并发停止、许可过期和报警复位；原工作区未提交改动保留。
+- 验证：Maven 全量 119 个测试、两个 Node 检查、JavaScript 语法检查和 `git diff --check` 通过。许可点位、禁止原因码及 PLC STOP 幂等性仍待工程师回填与现场验收。
+
+## 2026-12-04 报警中心调整
+
+- 活动报警的管理员按钮改为“标记”“关闭”，处理中报警为“关闭”。`AlarmService.action` 在活动报警直接关闭前先持久化 `ACKNOWLEDGED`，记录 `RESET_REQUEST`，失败记录 `RESET_FAILED` 并留在处理中；成功 `CLOSED` 后才释放防重键和控制锁。历史 `recover` 接口与 `RECOVERED` 数据兼容。
+- `AlarmResetService` 按 `PlcAlarmCatalog` 15 个 DB12 位顺序使用目标编号 1～15；`PLC_ALARM_RESET_TARGET`、`PLC_ALARM_RESET_PULSE` 尚待 PLC 工程师回填，未配置时真实报警关闭返回错误。写目标并回读、发脉冲、等本位清零；不猜测地址、不发送全局复位。通信/数据处理报警在实际恢复后关闭，模拟报警本地关闭。
+- 相关位置：`alarm/service/AlarmService.java`、`AlarmResetService.java`、`device/config/PlcProperties.java`、`static/prototype/app.js`、`PhaseFiveIntegrationTest.java`、`AlarmResetServiceTest.java`。真实 PLC 定向复位程序及现场联调仍待完成；保留原有未提交改动。
+- 验证：Maven 全量 111 个测试、两个 Node 检查、JavaScript 语法检查和 `git diff --check` 通过。下一步由 PLC 工程师实现目标编号 1～15 的专用复位、回填点位，并在现场验收单条清除与故障未恢复时保持处理中。
+
 ## 2026-12-04 当前会话补充
+
+- 工作页首次读取 `/api/control/state` 后，`app.js` 的 `initialWorkingPointCode` 选择正在执行动作的单通道；没有单通道动作时保持首个尾轴页签，全通道快泄不指定单个工作通道。只在首次状态读取时自动选中，后续轮询不覆盖用户点击。对应 Node 检查通过；浏览器验收列入 TODO。
+
+- 已基于平台当前 `d151abe` 和 TIA V21 离线导出编写 `docs/PLC控制程序优化需求-平台对接版.md`，供 PLC/液压工程师落实 R-01～R-10。要点为 DB100→DB16 命令/配方链、全局状态/任务反馈、自动测试批次与二次补读、六通道快泄、安全联锁和点位回填。离线工程无法证明现场程序已具备这些功能。
+- 批次协议新增明确要求：PLC 收到最终样本确认后仍保留旧批次，直到下一批任务正式接受；`COMPLETED` 要保持到平台可轮询。平台尚无心跳写入，若安全审核要求看门狗须双方后续联合实现。未改平台控制代码和 PLC 工程，真实联调仍待进行。
 
 - 收到 PLC 自动测试完成反馈后，`PlcPollingService.handleValues` 重新读取批次头并再次调用 `PlcBatchImporter.importPublished`；导入器在完成态对末次批次有效数量再核对，若读取期间仍新增记录则保持任务未完成并由下轮继续补读。PLC 必须先发布最终记录和数量再反馈完成。
 - 工作页全通道自动快泄区增加独立暂停/继续和停止按钮，沿用 `AUTO_PAUSE`、`AUTO_RESUME`、`AUTO_STOP`；自动测试的暂停/停止按钮只作用于测试。改动位于 `index.html`、`app.js`、`styles.css` 及控制面板 Node 检查。
@@ -176,7 +281,7 @@ project-root/
 ### 3.1 登录与权限
 
 - 登录页不再区分“轴系/主机”。
-- `ADMIN`：全部管理功能；可拖动并保存拟合线、编辑调整系数、删除结果、处理报警。
+- `ADMIN`：全部管理功能；可拖动并保存拟合线、编辑调整系数、删除测量记录、处理报警。
 - `ENGINEER`：参数和手动目标位移可编辑，可控制、保存结果。
 - `OPERATOR`：可控制和保存结果；**不能编辑或保存手动目标位移**，不能编辑调整系数/拟合线。
 - `VIEWER`：只读。
@@ -201,7 +306,7 @@ project-root/
 ### 3.3 工作页控制规则
 
 - 手动和自动是第一层级，同一通道互斥；全系统同一时间只允许一个动作。
-- 切换页面通道 Tab 只改变页面当前通道和实时数据显示来源，**不写 PLC**。
+- 用户点击其他页面通道 Tab 时，真实 PLC 模式下须先选轴并确认反馈；首次加载时的自动展示不写 PLC。报警或选轴许可不满足时 Tab 不可切换。
 - 接通手动/自动顺序：
   1. 校验报警、状态和参数。
   2. 发送当前页面通道选择脉冲。
@@ -252,7 +357,7 @@ project-root/
 - “保存调整结果”保存两条拟合线四个端点及计算结果；下次打开显示已保存位置，并有成功/失败提示。
 - 只有 `ADMIN` 可拖动、保存人工修订或查看/编辑调整系数。
 - 结果初始 `DRAFT`；`ADMIN/ENGINEER/OPERATOR` 显式保存为 `SAVED` 后，原始采样才对曲线页可见。
-- 管理员删除结果采用逻辑删除并使采样失效，不物理删除任务、运行、修订和审计。
+- 管理员在记录页删除任务时，任务、运行、结果逻辑删除并使采样失效；修订和审计保留。
 - 曲线表格只显示上升位移、上升力、下降位移、下降力；不显示上升/下降压力列。
 - 曲线 CSV 导出已实现。
 
@@ -484,7 +589,7 @@ project-root/
 3. **不要重复执行 phase 13。** 它当前没有 `IF NOT EXISTS`，本机列和唯一索引已经存在。
 4. **不要恢复 Java PLC 自动原子流程编排。** 最新边界是 PLC 负责完整自动动作，Java 只发自动测试命令并消费反馈；Java 自动状态机只供 `SIMULATOR`。
 5. **不要在设置页保存时写 PLC。** 最新规则是接通手动/自动时再下发并回读配置。
-6. **不要在切换通道 Tab 时写 PLC。** 只有接通模式时选择 PLC 通道。
+6. **不要在页面首次加载时自动向 PLC 选轴。** 用户点击其他通道 Tab 时才按顶部新决策发送选择脉冲；接通模式仍复核选轴。
 7. **不要重新引入压力上限、kN 力值间隔或采样 `pressure_mpa`。** 压力间隔仅作为 PLC 控制参数，稳定采样仍只保存位移和顶升力。
 8. **不要让手动操作创建任务、运行或采样。** 用户已明确否定该历史方案。
 9. **不要用前端定时刷新报警列表实现实时报警。** 当前方案是 SSE 只推送新事件；列表保持手动查询和分页，刷新/登录不重播声音。

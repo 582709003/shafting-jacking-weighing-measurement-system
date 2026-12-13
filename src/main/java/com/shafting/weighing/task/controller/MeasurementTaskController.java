@@ -1,5 +1,7 @@
 package com.shafting.weighing.task.controller;
 
+import com.shafting.weighing.audit.service.OperationAuditService;
+import com.shafting.weighing.device.config.PlcProperties;
 import com.shafting.weighing.task.dto.TaskDto;
 import com.shafting.weighing.task.service.MeasurementTaskService;
 
@@ -21,9 +23,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class MeasurementTaskController {
 
     private final MeasurementTaskService measurementTaskService;
+    private final OperationAuditService auditService;
+    private final PlcProperties plcProperties;
 
-    public MeasurementTaskController(MeasurementTaskService measurementTaskService) {
+    public MeasurementTaskController(MeasurementTaskService measurementTaskService,
+                                     OperationAuditService auditService, PlcProperties plcProperties) {
         this.measurementTaskService = measurementTaskService;
+        this.auditService = auditService;
+        this.plcProperties = plcProperties;
     }
 
     /**
@@ -59,12 +66,17 @@ public class MeasurementTaskController {
      *
      * @param runId 测量运行主键
      * @param request 命令号及命令类型
-     * @return 命令执行后的任务状态
+     * @param authentication 当前登录账号，用于直接运行命令审计
+     * @return 命令执行后的任务状态；设备未确认时记录未确认结果
      */
     @PostMapping("/runs/{runId}/commands")
     @PreAuthorize("hasAnyRole('ADMIN', 'ENGINEER', 'OPERATOR')")
     public TaskDto.TaskResponse command(@PathVariable Long runId,
-                                        @Valid @RequestBody TaskDto.CommandRequest request) {
-        return measurementTaskService.command(runId, request);
+                                        @Valid @RequestBody TaskDto.CommandRequest request,
+                                        Authentication authentication) {
+        return auditService.capture(authentication.getName(), "TASK", request.commandType().name(), runId,
+                plcProperties.isPlcMode() ? "PLC" : "SIMULATOR", null, request.commandNo(),
+                request.commandType() == TaskDto.CommandType.STOP,
+                () -> measurementTaskService.command(runId, request));
     }
 }

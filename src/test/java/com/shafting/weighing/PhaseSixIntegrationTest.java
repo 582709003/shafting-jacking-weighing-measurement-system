@@ -69,6 +69,11 @@ class PhaseSixIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(command("MANUAL_CONNECT", "TAIL_SHAFT", null)))
                 .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/control/commands")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(command("SELECT_AXIS", "INTERMEDIATE_1", null)))
+                .andExpect(status().isForbidden());
     }
 
     @Test
@@ -86,7 +91,7 @@ class PhaseSixIntegrationTest {
         assertThat(state.at("/channels/0/action").asText()).isEqualTo("ASCENDING");
         assertThat(state.at("/channels/0/manualStarted").asBoolean()).isTrue();
         assertThat(state.at("/channels/0/zeroed").asBoolean()).isFalse();
-        assertThat(state.at("/channels/0/targetDisplacementMm").decimalValue()).isEqualByComparingTo("0.20");
+        assertThat(state.at("/channels/0/targetDisplacementMm").decimalValue()).isEqualByComparingTo("0.40");
         assertThat(state.at("/channels/0/runId").isNull()).isTrue();
         assertThat(count("test_task")).isEqualTo(taskCount);
         assertThat(count("test_run")).isEqualTo(runCount);
@@ -104,16 +109,16 @@ class PhaseSixIntegrationTest {
 
     @Test
     @WithMockUser(username = "operator", roles = "OPERATOR")
-    void shouldRejectMissingAndAcceptIndependentManualTarget() throws Exception {
-        jdbcTemplate.update("UPDATE test_config_point SET manual_target_displacement = 0 WHERE point_id = 1");
+    void shouldUseConfiguredAutomaticTargetForManualRise() throws Exception {
+        jdbcTemplate.update("UPDATE test_config_point SET max_displacement = 0, manual_target_displacement = 0.41 WHERE point_id = 1");
         execute("MANUAL_CONNECT", "TAIL_SHAFT", null);
         execute("MANUAL_ENABLE", "TAIL_SHAFT", null);
         execute("ZERO_DISPLACEMENT", "TAIL_SHAFT", null);
         executeExpectingConflict("MANUAL_ASCEND", "TAIL_SHAFT", null);
 
-        jdbcTemplate.update("UPDATE test_config_point SET manual_target_displacement = 0.41 WHERE point_id = 1");
+        jdbcTemplate.update("UPDATE test_config_point SET max_displacement = 0.35 WHERE point_id = 1");
         JsonNode state = execute("MANUAL_ASCEND", "TAIL_SHAFT", null);
-        assertThat(state.at("/channels/0/targetDisplacementMm").decimalValue()).isEqualByComparingTo("0.41");
+        assertThat(state.at("/channels/0/targetDisplacementMm").decimalValue()).isEqualByComparingTo("0.35");
         execute("MANUAL_STOP", "TAIL_SHAFT", null);
     }
 
@@ -184,6 +189,64 @@ class PhaseSixIntegrationTest {
         assertThat(count("test_run")).isEqualTo(runCount);
 
         executeExpectingConflict("MANUAL_CONNECT", "TAIL_SHAFT", null);
+    }
+
+    @Test
+    @WithMockUser(username = "operator", roles = "OPERATOR")
+    void shouldShowDatabaseAlarmLockBeforeStartingAutomaticQuickRelease() throws Exception {
+        execute("AUTO_CONNECT", "TAIL_SHAFT", null);
+        execute("AUTO_ENABLE", "TAIL_SHAFT", null);
+        insertExternalAlarm();
+
+        mockMvc.perform(get("/api/control/state"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.alarmLocked").value(true))
+                .andExpect(jsonPath("$.channels[0].mode").value("OFF"));
+        jdbcTemplate.update("UPDATE alarm_event SET status = 'ACKNOWLEDGED' WHERE alarm_code LIKE 'DEMO_EXTERNAL_%'");
+        mockMvc.perform(get("/api/control/state"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.alarmLocked").value(true));
+        jdbcTemplate.update("UPDATE alarm_event SET status = 'CLOSED' WHERE alarm_code LIKE 'DEMO_EXTERNAL_%'");
+        mockMvc.perform(get("/api/control/state"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.alarmLocked").value(false));
+    }
+
+    @Test
+    @WithMockUser(username = "operator", roles = "OPERATOR")
+    void shouldRejectAutomaticQuickReleaseWhenAlarmWasInsertedOutsideAlarmService() throws Exception {
+        execute("AUTO_CONNECT", "TAIL_SHAFT", null);
+        execute("AUTO_ENABLE", "TAIL_SHAFT", null);
+        insertExternalAlarm();
+
+        executeExpectingConflict("AUTO_QUICK_RELEASE", "TAIL_SHAFT", null);
+        mockMvc.perform(get("/api/control/state"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.globalAction").value("IDLE"))
+                .andExpect(jsonPath("$.alarmLocked").value(true));
+    }
+
+    @Test
+    @WithMockUser(username = "operator", roles = "OPERATOR")
+    void shouldPermitAxisSelectionOnlyBeforeControlStartAndWithoutOpenAlarm() throws Exception {
+        int selectLogs = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_operation_log WHERE operation = 'SELECT_AXIS'", Integer.class);
+        execute("SELECT_AXIS", "INTERMEDIATE_1", null);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_operation_log WHERE operation = 'SELECT_AXIS'", Integer.class))
+                .isEqualTo(selectLogs + 1);
+        execute("AUTO_CONNECT", "TAIL_SHAFT", null);
+        execute("AUTO_ENABLE", "TAIL_SHAFT", null);
+        executeExpectingConflict("SELECT_AXIS", "INTERMEDIATE_1", null);
+        insertExternalAlarm();
+        executeExpectingConflict("SELECT_AXIS", "INTERMEDIATE_1", null);
+    }
+
+    private void insertExternalAlarm() {
+        jdbcTemplate.update("INSERT INTO alarm_event "
+                        + "(alarm_code, alarm_level, source_name, message, status, occurred_at, updated_at) "
+                        + "VALUES (?, 'WARNING', '演示数据', '测试报警联锁', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                "DEMO_EXTERNAL_" + UUID.randomUUID());
     }
 
     private JsonNode execute(String commandType, String pointCode, BigDecimal target) throws Exception {

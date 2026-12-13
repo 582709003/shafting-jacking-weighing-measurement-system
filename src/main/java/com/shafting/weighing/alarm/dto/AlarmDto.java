@@ -13,7 +13,7 @@ public final class AlarmDto {
 
     /** 报警处理按钮提交的备注。 */
     public record ActionRequest(
-            /** 本次确认、恢复或关闭的说明，可为空。 */
+            /** 本次标记、历史恢复或关闭的说明，可为空。 */
             String remark) { }
 
     /** 设备模拟器注入报警的请求。 */

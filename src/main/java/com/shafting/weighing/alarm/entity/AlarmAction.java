@@ -8,13 +8,13 @@ import com.baomidou.mybatisplus.annotation.TableName;
 import java.time.LocalDateTime;
 
 @TableName("alarm_action")
-/** 报警确认、恢复或关闭的不可覆盖处理记录。 */
+/** 报警标记、复位尝试与结果、恢复或关闭的不可覆盖处理记录。 */
 public class AlarmAction {
     /** 动作记录主键。 */
     @TableId(type = IdType.AUTO) private Long id;
     /** 所属报警事件主键。 */
     @TableField("alarm_id") private Long alarmId;
-    /** ACKNOWLEDGE、RECOVER 或 CLOSE。 */
+    /** ACKNOWLEDGE、RECOVER、RESET_REQUEST、RESET_FAILED 或 CLOSE。 */
     @TableField("action_type") private String actionType;
     /** 操作前状态。 */
     @TableField("from_status") private String fromStatus;

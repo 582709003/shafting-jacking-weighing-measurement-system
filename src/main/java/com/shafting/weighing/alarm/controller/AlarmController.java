@@ -75,15 +75,15 @@ public class AlarmController {
     public AlarmDto.DetailResponse detail(@PathVariable Long id) { return alarmService.detail(id); }
 
     /**
-     * 管理员在报警页面执行确认、标记恢复或关闭。
+     * 管理员在报警页面标记或关闭报警；关闭 PLC 报警会请求定向复位。
      *
-     * <p>允许的顺序为 ACTIVE → ACKNOWLEDGED → RECOVERED → CLOSED，不能越级。</p>
+     * <p>活动报警可直接关闭，但复位失败后保持处理中；历史恢复接口继续兼容。</p>
      *
      * @param id 报警事件主键
-     * @param action acknowledge、recover 或 close
+     * @param action acknowledge 标记、recover 历史兼容或 close 关闭
      * @param request 可选处理备注
      * @param authentication 当前管理员，用于记录处理人
-     * @return 更新后的报警及动作历史
+     * @return 更新后的报警及动作历史；复位点未配置或故障位未清除时返回错误
      */
     @PostMapping("/alarms/{id}/{action:acknowledge|recover|close}")
     @PreAuthorize("hasRole('ADMIN')")

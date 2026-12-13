@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Positive;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 
 /** 工作页控制面板请求、响应和状态枚举。 */
 public final class ControlDto {
@@ -38,7 +39,42 @@ public final class ControlDto {
             /** PLC 全局 RunState 编码 0、10、20、25、30、40、50、60、70、80、90、100；模拟器或未收到反馈时为空。 */
             Integer plcRunStateCode,
             /** 按页面顺序返回的六个通道状态。 */
-            List<ChannelState> channels) {
+            List<ChannelState> channels,
+            /** 是否为真实 PLC 模式；模拟器模式使用原有页面状态规则。 */
+            boolean plcMode,
+            /** PLC 当前操作许可，键为 PlcPermission.key；许可缺失或过期时为空。 */
+            Map<String, Boolean> operationPermission,
+            /** PLC 操作许可是否已完整读取且在有效期内。 */
+            boolean plcPermissionFresh) {
+
+        /** 模拟器及既有内部调用使用的五字段状态构造。 */
+        public ControlStateResponse(boolean alarmLocked, GlobalAction globalAction, boolean globalPaused,
+                                    Integer plcRunStateCode, List<ChannelState> channels) {
+            this(alarmLocked, globalAction, globalPaused, plcRunStateCode, channels, false, Map.of(), false);
+        }
+    }
+
+    /** PLC 按钮操作许可的固定字段名；平台只读取，不计算设备互锁。 */
+    public enum PlcPermission {
+        /** 选择轴系。 */ SELECT_AXIS("allowSelectAxis"),
+        /** 切换手动模式。 */ MANUAL_MODE("allowManualMode"),
+        /** 切换自动模式。 */ AUTO_MODE("allowAutoMode"),
+        /** 启动。 */ START("allowStart"),
+        /** 停止。 */ STOP("allowStop"),
+        /** 上升。 */ RISE("allowRise"),
+        /** 下降。 */ FALL("allowFall"),
+        /** 手动快泄。 */ MANUAL_RELEASE("allowManualRelease"),
+        /** 自动测试。 */ AUTO_TEST("allowAutoTest"),
+        /** 自动快泄。 */ AUTO_RELEASE("allowAutoRelease"),
+        /** 暂停。 */ PAUSE("allowPause"),
+        /** 继续。 */ RESUME("allowResume"),
+        /** 故障复位。 */ RESET("allowReset"),
+        /** 位移清零。 */ ZERO("allowZero");
+
+        private final String key;
+        PlcPermission(String key) { this.key = key; }
+        public String key() { return key; }
+
     }
 
     /** PLC 全局状态反馈编码；当前模式与动作另由对应反馈点表示。 */
@@ -91,7 +127,7 @@ public final class ControlDto {
             boolean paused,
             /** 位移是否已清零且尚未被上升或自动测试消费。 */
             boolean zeroed,
-            /** 手动上升目标位移，单位 mm、精度 0.01；无目标时为空。 */
+            /** 手动上升目标位移取轴系设置中的自动目标，单位 mm、精度 0.01；无目标时为空。 */
             BigDecimal targetDisplacementMm,
             /** 当前关联的运行主键；没有已创建运行时为空。 */
             Long runId) {
@@ -157,6 +193,8 @@ public final class ControlDto {
 
     /** 控制面板支持的全部命令类型。 */
     public enum CommandType {
+        /** 选择 PLC 当前轴系，等待读回目标通道，不改变模式。 */
+        SELECT_AXIS,
         /** 接通指定通道手动模式。 */
         MANUAL_CONNECT,
         /** 断开指定通道手动模式。 */

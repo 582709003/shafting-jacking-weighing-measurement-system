@@ -30,6 +30,29 @@
         return Math.round(Number(value) * 100) / 100;
     }
 
+    function nudgeEndpoint(point, index, key, maxY, shiftKey) {
+        const [force, displacement] = point;
+        const factor = shiftKey ? 10 : 1;
+        const forceDelta = key === "ArrowRight" ? 0.1 * factor : key === "ArrowLeft" ? -0.1 * factor : 0;
+        const displacementDelta = index === 0 ? 0
+                : key === "ArrowUp" ? 0.01 * factor : key === "ArrowDown" ? -0.01 * factor : 0;
+        return [Math.round(Math.max(0, Math.min(200, force + forceDelta)) * 100) / 100,
+            index === 0 ? 0 : quantizeDisplacement(Math.max(0.01, Math.min(maxY, displacement + displacementDelta)))];
+    }
+
+    function parseEndpoint(forceInput, displacementInput, index, maxY) {
+        const validDecimal = value => /^\d+(?:\.\d{1,2})?$/.test(String(value).trim());
+        const force = Number(forceInput);
+        const displacement = Number(displacementInput);
+        if (!validDecimal(forceInput) || force > 200) throw new Error("顶升力请输入 0～200 kN，最多两位小数");
+        if (!validDecimal(displacementInput) || (index === 0 ? displacement !== 0
+                : displacement < 0.01 || displacement > maxY)) {
+            throw new Error(index === 0 ? "下端点位移必须为 0 mm"
+                    : `上端点位移请输入 0.01～${maxY.toFixed(2)} mm，最多两位小数`);
+        }
+        return [force, displacement];
+    }
+
     function lineIntercept(points) {
         const [[x1, y1], [x2, y2]] = points;
         if (Math.abs(y2 - y1) < Number.EPSILON) return x1;
@@ -75,6 +98,7 @@
         return path.join(" ");
     }
 
-    return { findMaxSlopeSegment, quantizeDisplacement, lineIntercept, anchorSegment, meanPoints, buildSmoothPath };
+    return { findMaxSlopeSegment, quantizeDisplacement, nudgeEndpoint, parseEndpoint,
+        lineIntercept, anchorSegment, meanPoints, buildSmoothPath };
 }));
 

@@ -182,18 +182,6 @@ public class CurveFitService {
     }
 
     /**
-     * 逻辑删除结果和原始采样；任务、运行、拟合修订及审计记录保持不变。
-     */
-    @Transactional
-    public void deleteResult(Long runId, String username) {
-        MeasurementResult result = requireResult(runId);
-        sampleMapper.invalidateByRunId(runId);
-        resultMapper.deleteById(result.getId());
-        operationLogMapper.insertOperation(userMapper.selectIdByUsername(username), "RESULT", "DELETE",
-                runId, "{\"revisionNo\":" + result.getRevisionNo() + "}");
-    }
-
-    /**
      * 仅使用指定流程阶段的有效原始点，并严格按相邻点规则拟合。
      */
     private CurveSegment fit(List<MeasurementSample> samples, String stage) {

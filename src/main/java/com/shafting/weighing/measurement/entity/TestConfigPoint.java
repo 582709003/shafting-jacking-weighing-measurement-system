@@ -32,7 +32,7 @@ public class TestConfigPoint {
     @TableField("total_value")
     private BigDecimal totalValue;
 
-    /** 工作页手动上升保存的目标位移，单位 mm；0 表示未设置。 */
+    /** 历史手动目标位移，单位 mm；保留既有数据库列，不再参与控制。 */
     @TableField("manual_target_displacement")
     private BigDecimal manualTargetDisplacement;
 

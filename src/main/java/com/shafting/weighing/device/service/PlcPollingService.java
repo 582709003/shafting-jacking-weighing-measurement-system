@@ -72,12 +72,15 @@ public class PlcPollingService {
         }
         Map<String, BigDecimal> values;
         PlcBatchDto.Header batch;
+        Instant feedbackAt;
         try {
             values = deviceGateway.readFeedback(allPollingAddresses());
+            feedbackAt = Instant.now();
             batch = deviceGateway.readBatchHeader();
             alarmService.updatePlcSignal(COMMUNICATION_ALARM, false, "S7-1200", "PLC 通讯已恢复");
         } catch (RuntimeException exception) {
             LOGGER.warn("PLC 轮询失败：{}", exception.getMessage());
+            stateService.invalidatePlcPermissions();
             try {
                 alarmService.updatePlcSignal(COMMUNICATION_ALARM, true, "S7-1200",
                         "PLC 通讯失败，请检查网络、连接参数和点位配置");
@@ -87,7 +90,7 @@ public class PlcPollingService {
             return;
         }
         try {
-            handleValues(values, batch);
+            handleValues(values, batch, feedbackAt);
             alarmService.updatePlcSignal(PROCESSING_ALARM, false, "Java 数据处理", "PLC 数据处理已恢复");
         } catch (RuntimeException exception) {
             LOGGER.error("PLC 反馈处理失败", exception);
@@ -100,7 +103,7 @@ public class PlcPollingService {
         }
     }
 
-    private void handleValues(Map<String, BigDecimal> values, PlcBatchDto.Header batch) {
+    private void handleValues(Map<String, BigDecimal> values, PlcBatchDto.Header batch, Instant feedbackAt) {
         int selectedChannel = intValue(values, "selectedChannel");
         int mode = intValue(values, "mode");
         int action = intValue(values, "action");
@@ -115,6 +118,7 @@ public class PlcPollingService {
         String previousPointCode = stateService.activePointCode();
         stateService.synchronizePlcFeedback(selectedPoint, mode, action, runState);
         synchronizeAlarmSignals(values);
+        synchronizePermissions(values, feedbackAt);
         Long activeRunId = previousRunId == null ? stateService.activeRunId() : previousRunId;
         String activePointCode = previousPointCode == null ? stateService.activePointCode() : previousPointCode;
         TaskDto.TaskResponse task = null;
@@ -183,6 +187,7 @@ public class PlcPollingService {
             if (active) {
                 realtimeStateStore.save(snapshot);
             }
+            realtimeStateStore.savePoint(snapshot);
             realtimePublisher.publish(snapshot);
         }
     }
@@ -204,7 +209,39 @@ public class PlcPollingService {
         for (PlcAlarmCatalog.AlarmTag tag : PlcAlarmCatalog.tags()) {
             addresses.put("alarm." + tag.code(), tag.address());
         }
+        if (permissionAddressesConfigured()) {
+            for (ControlDto.PlcPermission permission : ControlDto.PlcPermission.values()) {
+                addresses.put("permission." + permission.key(),
+                        properties.getOperationPermission().get(permission.key()));
+            }
+        }
         return addresses;
+    }
+
+    private boolean permissionAddressesConfigured() {
+        return java.util.Arrays.stream(ControlDto.PlcPermission.values()).allMatch(permission -> {
+            String address = properties.getOperationPermission().get(permission.key());
+            return address != null && address.toUpperCase(java.util.Locale.ROOT).endsWith(":BOOL");
+        });
+    }
+
+    /** 同一轮读取的所有 BOOL 许可必须完整且只含 0/1，否则整批失效。 */
+    private void synchronizePermissions(Map<String, BigDecimal> values, Instant feedbackAt) {
+        if (!permissionAddressesConfigured()) {
+            stateService.invalidatePlcPermissions();
+            return;
+        }
+        Map<String, Boolean> permissions = new LinkedHashMap<>();
+        for (ControlDto.PlcPermission permission : ControlDto.PlcPermission.values()) {
+            BigDecimal value = values.get("permission." + permission.key());
+            if (value == null || value.compareTo(BigDecimal.ZERO) != 0
+                    && value.compareTo(BigDecimal.ONE) != 0) {
+                stateService.invalidatePlcPermissions();
+                throw new IllegalStateException("PLC 操作许可缺失或不是 BOOL：" + permission.key());
+            }
+            permissions.put(permission.key(), value.compareTo(BigDecimal.ONE) == 0);
+        }
+        stateService.updatePlcPermissions(permissions, feedbackAt);
     }
 
     private void synchronizeAlarmSignals(Map<String, BigDecimal> values) {

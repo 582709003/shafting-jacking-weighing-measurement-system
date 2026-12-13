@@ -18,6 +18,8 @@ import com.shafting.weighing.task.mapper.MeasurementTaskMapper;
 import com.shafting.weighing.task.mapper.TestRunMapper;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -64,6 +66,19 @@ public class MeasurementTaskService {
         this.deviceSimulator = deviceSimulator;
         this.deviceGateway = deviceGateway;
         this.plcProperties = plcProperties;
+    }
+
+    /** 模拟器会话只在内存中；服务重启后终止遗留运行，避免阻塞下一次自动测试。PLC 运行留给现场反馈处理。 */
+    @EventListener(ApplicationReadyEvent.class)
+    @Transactional
+    public synchronized void stopInterruptedSimulatorRuns() {
+        if (plcProperties.isPlcMode()) {
+            return;
+        }
+        for (TestRun run : testRunMapper.selectList(Wrappers.<TestRun>lambdaQuery()
+                .in(TestRun::getState, "RUNNING", "PAUSED"))) {
+            forceStop(run.getId(), "SIMULATOR_RESTART");
+        }
     }
 
     /**

@@ -235,34 +235,6 @@ class PhaseOneIntegrationTest {
         }
     }
 
-    @Test
-    @WithMockUser(username = "engineer", roles = "ENGINEER")
-    void shouldSaveManualTargetWithoutWritingPlc() throws Exception {
-        jdbcTemplate.update("DELETE FROM test_config_point WHERE config_id = 1 AND point_id = 1");
-
-        saveManualTarget("0.18");
-        saveManualTarget("0.26");
-
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM test_config_point WHERE config_id = 1 AND point_id = 1",
-                Integer.class)).isEqualTo(1);
-        assertThat(jdbcTemplate.queryForObject(
-                "SELECT manual_target_displacement FROM test_config_point WHERE config_id = 1 AND point_id = 1",
-                BigDecimal.class)).isEqualByComparingTo("0.26");
-        verify(deviceCommandGateway, never()).writeManualTarget(anyString(), any());
-    }
-
-    @Test
-    @WithMockUser(username = "operator", roles = "OPERATOR")
-    void shouldForbidOperatorFromUpdatingManualTarget() throws Exception {
-        mockMvc.perform(put("/api/configs/1/points/TAIL_SHAFT/manual-target")
-                        .with(csrf())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsBytes(Map.of(
-                                "targetDisplacementMm", new BigDecimal("0.26")))))
-                .andExpect(status().isForbidden());
-    }
-
     private byte[] updateRequest() throws Exception {
         return updateRequest(POINT_CODES);
     }
@@ -301,13 +273,4 @@ class PhaseOneIntegrationTest {
                 "holdSeconds", 5));
     }
 
-    private void saveManualTarget(String target) throws Exception {
-        mockMvc.perform(put("/api/configs/1/points/TAIL_SHAFT/manual-target")
-                        .with(csrf())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsBytes(Map.of(
-                                "targetDisplacementMm", new BigDecimal(target)))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.points[0].manualTargetDisplacement").value(Double.parseDouble(target)));
-    }
 }

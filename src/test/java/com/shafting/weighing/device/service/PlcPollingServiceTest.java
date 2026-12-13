@@ -5,6 +5,7 @@ import com.shafting.weighing.control.dto.ControlDto;
 import com.shafting.weighing.control.service.ControlStateService;
 import com.shafting.weighing.device.config.PlcProperties;
 import com.shafting.weighing.device.dto.PlcBatchDto;
+import com.shafting.weighing.device.dto.RealtimeSnapshot;
 import com.shafting.weighing.task.dto.TaskDto;
 import com.shafting.weighing.task.entity.TestRun;
 import com.shafting.weighing.task.mapper.TestRunMapper;
@@ -44,6 +45,38 @@ class PlcPollingServiceTest {
                 org.mockito.ArgumentMatchers.anyString());
         verify(alarmService, never()).updatePlcSignal(eq("PLC_DATA_PROCESSING"), eq(true),
                 org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void shouldReadCompletePermissionSnapshotAndInvalidateOnCommunicationFailure() {
+        PlcProperties properties = properties();
+        for (ControlDto.PlcPermission permission : ControlDto.PlcPermission.values()) {
+            properties.getOperationPermission().put(permission.key(), "address." + permission.key() + ":BOOL");
+        }
+        Map<String, BigDecimal> values = completedValues();
+        for (ControlDto.PlcPermission permission : ControlDto.PlcPermission.values()) {
+            values.put("permission." + permission.key(), BigDecimal.ONE);
+        }
+        Map<String, BigDecimal> incomplete = new LinkedHashMap<>(values);
+        incomplete.remove("permission.allowRise");
+        DeviceCommandGateway gateway = mock(DeviceCommandGateway.class);
+        when(gateway.readFeedback(anyMap())).thenReturn(values).thenReturn(incomplete)
+                .thenThrow(new IllegalStateException("通讯中断"));
+        when(gateway.readBatchHeader()).thenReturn(new PlcBatchDto.Header("", 0, 0, 0));
+        ControlStateService stateService = new ControlStateService();
+        RealtimeStateStore stateStore = mock(RealtimeStateStore.class);
+        PlcPollingService service = new PlcPollingService(properties, gateway, stateService,
+                mock(PlcBatchImporter.class), mock(TestRunMapper.class), mock(MeasurementTaskService.class),
+                stateStore, mock(RealtimePublisher.class), mock(AlarmService.class));
+
+        service.poll();
+        verify(stateStore, times(6)).savePoint(org.mockito.ArgumentMatchers.any(RealtimeSnapshot.class));
+        assertThat(stateService.snapshot().plcPermissionFresh()).isTrue();
+        assertThat(stateService.snapshot().operationPermission().get("allowRise")).isTrue();
+        service.poll();
+        assertThat(stateService.snapshot().plcPermissionFresh()).isFalse();
+        service.poll();
+        assertThat(stateService.snapshot().plcPermissionFresh()).isFalse();
     }
 
     @Test

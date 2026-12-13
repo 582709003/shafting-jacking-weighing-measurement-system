@@ -41,7 +41,7 @@ public final class ConfigDto {
             BigDecimal standardForce,
             /** 当前通道总值，单位 kN、精度 0.01；仅记录，不参与计算。 */
             BigDecimal totalValue,
-            /** 工作页手动上升保存的目标位移，单位 mm、精度 0.01；0 表示未设置。 */
+            /** 历史手动目标位移，单位 mm、精度 0.01；当前手动上升使用自动目标位移，此值不参与控制。 */
             BigDecimal manualTargetDisplacement,
             /** 将拟合截距换算为测量值的顶升系数。 */
             BigDecimal jackingCoefficient,
@@ -100,9 +100,4 @@ public final class ConfigDto {
             @NotEmpty List<@Valid PointConfigRequest> points) {
     }
 
-    /** 工作页保存单个通道手动目标位移的请求。 */
-    public record ManualTargetRequest(
-            /** 手动上升目标位移，单位 mm、精度 0.01，必须大于 0。 */
-            @NotNull @jakarta.validation.constraints.DecimalMin("0.01") BigDecimal targetDisplacementMm) {
-    }
 }

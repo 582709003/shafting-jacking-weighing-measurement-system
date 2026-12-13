@@ -1,343 +1,149 @@
-# 轴系顶升称重测量系统实现方案（页面评审版）
-
-## 1. 当前目标与边界
-
-当前阶段在既有页面和数据模型上接入 S7-1200 通讯边界；软件不实现 PLC 内部自动动作时序，也不补全未确认的测量算法。
-
-- 最终形态：浏览器访问的 Web 系统。
-- 工程形态：一个 Maven 工程、一个 Git 仓库、一个 Spring Boot 进程、一个可部署 JAR。
-- 后端基线：Java 21、Spring Boot 3.5.16、Spring Security、MyBatis-Plus 3.5.18、MySQL、Redis。
-- 前端生产方案：Vue 3 + TypeScript + Vite + Element Plus + Apache ECharts。
-- 前端源码放在同一 Maven 工程中，构建产物进入 `src/main/resources/static/app/`，由 Spring Boot 同源提供，不单独部署前端服务。
-- 当前原型：零依赖 HTML/CSS/SVG，位于 `src/main/resources/static/prototype/`。
-
-版本选择依据：[Spring Boot 官方稳定版本](https://docs.spring.io/spring-boot/spring-projects.html)、[MyBatis-Plus 官方版本](https://baomidou.com/)、[ECharts 官方拖拽示例](https://echarts.apache.org/handbook/en/how-to/interaction/drag/)。
-
-## 2. 总体架构
-
-```text
-浏览器
-  ├─ Vue 页面、ECharts、WebSocket/SSE
-  └─ HTTPS / 同源请求
-          │
-Spring Boot 单体应用
-  ├─ Spring Security：登录、角色、接口权限
-  ├─ MVC/API：页面入口与业务接口
-  ├─ 试验状态：根据 PLC 反馈同步顶升、保持、下降、暂停、完成和故障
-  ├─ 曲线计算：拟合、截距、中间线、人工修订
-  ├─ 设备通信：PLC4X S7 / ISO-on-TCP，SIMULATOR 与 PLC 模式隔离
-  ├─ MyBatis-Plus → MySQL：配置、采样、结果、报警、审计
-  └─ Redis：会话、实时值、设备状态、命令锁、运行态缓存
-          │
-PLC / 控制器
-  ├─ 伺服电机与泵
-  ├─ 电磁换向阀
-  ├─ 压力 / 称重 / 位移传感器
-  └─ 硬件急停、限位、超压与通信失效保护
-```
-
-### 关键边界
-
-1. PLC/控制器负责毫秒级动作、安全联锁、急停、位移和压力硬限位。
-2. Web 后端负责任务记录、命令和参数下发、状态展示、PLC稳定采样持久化和业务审计；自动动作流程由 PLC 负责。
-3. Redis 只保存可重建的实时状态，不作为测量结果的唯一存储。
-4. MySQL 保存任务参数快照、原始采样、曲线修订记录和最终结果。
-
-## 3. 前端方案
-
-### 3.1 单工程组织方式
-
-```text
-shafting-jacking-weighing-system/
-├─ pom.xml
-├─ AGENTS.md
-├─ frontend/                         # Vue 3 源码，后续页面确认后建立
-├─ src/main/java/com/shafting/weighing/
-│  ├─ config/                        # 全局 Spring 配置
-│  ├─ alarm/                         # 报警及处理记录
-│  ├─ control/                       # 工作页控制状态机
-│  ├─ curve/                         # 曲线拟合与测量结果
-│  ├─ device/                        # 模拟器、采样和实时状态
-│  ├─ measurement/                   # 测量点及参数配置
-│  ├─ record/                        # 测量记录查询与导出
-│  ├─ security/                      # 登录、会话、用户与权限
-│  └─ task/                          # 测量任务和运行
-├─ src/main/resources/
-│  ├─ mapper/
-│  ├─ static/app/                    # Vue 构建产物
-│  ├─ static/prototype/              # 本轮可审阅原型
-│  └─ application.yml
-└─ docs/
-```
-
-每个业务模块内部按实际职责使用 `controller`、`dto`、`entity`、`mapper`、`service`、`config` 子包；不创建没有实现内容的空包。包结构由自动化测试约束，Controller、Mapper、DTO、数据库实体和 Service 不得直接混放在业务模块根包。
-
-开发时允许 Vite 提供热更新，但通过代理访问同一个 Spring Boot API；正式构建由 Maven 调用前端构建，最终只发布一个 JAR。
-
-### 3.2 曲线交互
-
-- ECharts `line`/`scatter` 显示上升、下降原始点，点间曲线启用 `smooth` 平滑连接；平滑仅用于显示，计算仍使用原始采样点。
-- 拟合线上端点可上下左右拖动，下端点固定在横轴且仅可左右拖动；中间虚线由升、降拟合线自动计算。
-- 拖动时使用 `convertFromPixel` 将屏幕坐标还原为 kN/mm 数据坐标。
-- 自动线段分别从上升、下降数据中比较相邻两点斜率，取最大斜率的一对相邻点；位移统一按 0.01 mm 分度。
-- 上升线或下降线改变后，实时重新计算横轴截距和平均线。
-- 保存时同时提交：自动拟合端点、人工端点、自动结果、人工结果、修改人和修改时间。
-- 仅 `ADMIN` 可拖动和保存人工拟合；其他角色只读。修改无需第二人复核，但必须写入审计记录。
-- 支持“恢复自动拟合”，人工修改不覆盖原始采样和自动结果。
-
-## 4. 公共数据规则
-
-所有业务表默认包含：
-
-| 字段 | 类型 | 说明 |
-|---|---|---|
-| `id` | BIGINT | 雪花 ID 或数据库主键 |
-| `created_by` | BIGINT | 创建用户 |
-| `created_at` | DATETIME(3) | 创建时间 |
-| `updated_by` | BIGINT | 最后修改用户 |
-| `updated_at` | DATETIME(3) | 最后修改时间 |
-| `version` | INT | 乐观锁版本 |
-| `deleted` | TINYINT | 逻辑删除标记 |
-
-测量值使用 `DECIMAL`，不得使用 `FLOAT/DOUBLE` 保存最终业务结果；原始设备浮点值在进入计算前统一量纲并记录原始值。
+# 轴系顶升称重测量系统实现方案
 
-## 5. 模块与页面方案
+> 核对日期：2026-12-04。本文件描述当前工作区的实际代码和已确定的业务边界，不把历史规划或模拟器测试写成实机能力。现场点位、PLC 程序与安全验收状态以第 13 节为准。
 
-### 5.1 登录页
+## 1. 范围与实现状态
 
-页面：用户名、密码；当前登录不区分轴系和主机，成功后统一进入控制台。登录失败显示明确原因，正式版本不提供前端记住明文密码。
+系统是单仓库、单个 Spring Boot JAR 的浏览器应用，覆盖六通道设备控制、参数配置、自动测量、曲线与结果、记录、报警、操作日志及用户管理。当前代码可在模拟器模式运行；真实 PLC 路径已建立，但依赖 PLC 工程师回填点位、修改正式工程并完成联调。任何未确认的现场地址或液压安全判据都不由平台推测。
 
-权限建议：
+| 层次 | 当前实现 |
+| --- | --- |
+| 前端 | 同源静态页面 `src/main/resources/static/prototype/` 的 HTML、CSS、原生 JavaScript 和 SVG；登录页由 Spring Security 提供 |
+| 后端 | Java 21、Spring Boot 3.5.16、Spring Security、MyBatis-Plus 3.5.18；`alarm/audit/control/curve/device/measurement/record/security/task` 分包 |
+| 数据 | MySQL 保存配置、任务、采样、结果、报警和审计；Redis 仅辅助缓存可重建的最新实时快照 |
+| 设备 | `DEVICE_MODE=SIMULATOR` 或 `PLC`；PLC4X 使用 S7 协议经 ISO-on-TCP 通信；真实模式缺少必要点位或反馈时拒绝相关动作 |
+| 实时展示 | HTTP API 加 SSE；控制命令仍走 HTTP，请求成功不等于 PLC 已执行，须核对现场反馈 |
 
-- `ADMIN`：用户、角色、设备、所有数据和曲线人工修订。
-- `ENGINEER`：参数配置、结果确认；曲线只读。
-- `OPERATOR`：启动/暂停/停止、采样、保存记录。
-- `VIEWER`：只读曲线、记录和报警。
+目前没有 Vue/Vite、ECharts、WebSocket、Redis 会话或 Redis 命令锁的生产实现。控制状态主要保存在服务进程内，部署形态按单实例设计；服务重启或通信中断后不能自动恢复未完成任务。
 
-表设计：
+## 2. 核心数据与通道
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `sys_user` | `username`, `password_hash`, `display_name`, `status`, `last_login_at` | 用户与密码摘要 |
-| `sys_role` | `role_code`, `role_name` | 角色 |
-| `sys_user_role` | `user_id`, `role_id` | 用户角色关系 |
-| `sys_permission` | `permission_code`, `module`, `action` | 页面和动作权限 |
-| `sys_role_permission` | `role_id`, `permission_id` | 角色权限关系 |
-| `sys_login_log` | `user_id`, `login_at`, `ip`, `success`, `failure_reason` | 登录审计 |
+六个通道的选择和接口顺序为**尾轴、中轴1、中轴2、飞轮、1#、2#**；设备示意图按船尾到船首的物理顺序显示为**尾轴、中轴2、中轴1、飞轮、1#、2#**。页面与后端通过稳定的 `pointCode` 识别通道，不以 SVG 位置作为业务编号。
 
-### 5.2 轴系工作页
+`database/schema.sql` 当前定义 15 张表：
 
-页面布局：
+| 领域 | 表 | 用途 |
+| --- | --- | --- |
+| 账号 | `sys_user`、`sys_role`、`sys_user_role` | 用户、角色和多角色关系 |
+| 参数 | `measurement_point`、`test_config`、`test_config_point` | 测点、配置版本及每通道工艺参数 |
+| 测试 | `test_task`、`test_run`、`device_command`、`measurement_sample` | 任务、运行、命令和上升/下降样本 |
+| 计算 | `curve_fit_revision`、`measurement_result` | 曲线修订和结果草稿/保存状态 |
+| 报警 | `alarm_event`、`alarm_action` | 报警当前状态和处理历史 |
+| 审计 | `sys_operation_log` | 人工业务操作及 PLC 指令步骤 |
 
-- 顶部六通道条：尾轴、中轴1、中轴2、飞轮、1#、2#。
-- 左上实时数据：距离、顶升力、转速；压力保留采样、保护和曲线用途，不在实时卡片显示。
-- 右上轴线图：通道在线、传感器状态和当前动作。
-- 左下动作控制采用同级双模式结构：左侧手动模式、启动、目标位移、上升、下降、快泄、暂停/继续、停止；右侧自动模式、自动测试、自动快泄、暂停/继续、停止。
-- 右下状态机步骤：预检查、上升、保压、采样、下降、完成。
+不存在单独的设备点表、权限表、登录日志表或导出记录表。既有数据库通过阶段增量脚本升级；新增审计字段和历史报警动作迁移位于 `database/phase-15-operation-audit.sql`，现场执行前备份并核对迁移数量。
 
-后台逻辑：
+## 3. 登录、权限与用户管理
 
-- 动作按钮先调用预检查：权限、报警、通道、设备在线、参数范围、运行锁。
-- 每个动作生成唯一 `command_no`，避免浏览器重复点击造成重复命令。
-- 同一时刻只允许一个测量通道进入动作状态。
-- 手动/自动模式按通道保存且互斥，动作执行或暂停期间禁止切换模式。
-- 手动模式按下启动后才允许动作；停止动作不清除当前模式和手动启动状态。
-- 本通道清零只清零位移，手动上升和自动测试每次启动都会消费清零标记。
-- 手动目标位移仅允许管理员或工程师在工作页按通道单独保存，操作员只读；没有参数行时新增，已有时更新。手动上升只读取已保存且大于 0 的值，到达目标后自动停止上升。无 PLC 联调时，手动设备模拟按动作经过时间生成位移、力值和转速并通过现有 SSE 展示，不创建任务、运行或采样记录；真实传感器有值时优先使用真实数据。
-- PLC 模式下自动测试只下发自动测试脉冲，目标位移、压力间隔、等待和升降顺序均由 PLC 程序执行；Java 根据阶段、采样序号及完成/故障反馈保存数据。
-- 切换工作页通道只切换页面实时数据来源；设置页和手动目标保存只更新数据库。接通手动或自动时只选择通道并确认模式；每次手动上升前写入并回读目标位移，每次自动测量前只写入并回读自动目标位移、顶升速度、压力间隔和时间间隔。
-- 自动快泄必须在活动动作停止后启动，并与自动测试共用暂停/继续和停止按钮；无硬件读数时，六通道按快泄经过时间生成逐步归零的位移、力值和转速并通过通道 SSE 展示，不保存任务或采样。
-- 任一未关闭报警停止包括快泄在内的全部动作，关闭全部报警后仍需人工重新启用。
-- 实时值通过 WebSocket/SSE 推送；捕获点和关键状态写入 MySQL。
+Spring Security 表单登录使用 BCrypt 密码摘要和服务端 Session；`/api/session` 提供当前用户、角色及 CSRF 信息。前端对后端返回的未认证状态跳回登录页，修改本人密码成功后立即使当前会话失效。所有修改请求保留 CSRF 校验；导航隐藏不能替代后端角色校验。
 
-表设计：
+| 角色 | 主要能力 |
+| --- | --- |
+| ADMIN | 用户管理、报警处理、控制、配置、曲线人工修订、结果管理和审计查询 |
+| ENGINEER | 控制、配置、结果确认及审计查询；不能管理用户或处理报警 |
+| OPERATOR | 按许可操作控制和确认测量结果 |
+| VIEWER | 查看授权的业务页面与数据 |
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `measurement_point` | `point_code`, `point_name`, `point_type`, `sort_no`, `enabled` | 六个逻辑测量点 |
-| `device` | `device_code`, `device_type`, `protocol`, `address`, `status` | PLC、传感器、伺服等设备 |
-| `device_tag` | `device_id`, `tag_code`, `data_type`, `unit`, `read_write`, `scale`, `offset` | 设备点位/寄存器定义 |
-| `point_tag_mapping` | `point_id`, `tag_id`, `purpose` | 测量点与压力、位移、阀输出映射 |
-| `test_run` | `task_id`, `point_id`, `run_no`, `mode`, `state`, `started_at`, `ended_at`, `fault_code` | 一次通道运行 |
-| `device_command` | `command_no`, `run_id`, `command_type`, `payload_json`, `status`, `sent_at`, `acked_at` | 控制命令与应答审计 |
+用户管理入口仅 ADMIN 可见。管理员可查询和新增用户、分配或修改其他用户的多个角色、重置他人密码；禁止修改自身角色及移除最后一个 ADMIN。所有已登录用户可以验证原密码后修改自己的密码。用户名规范化为小写，密码只存 BCrypt 摘要；不提供删除、停用、强制首次改密。接口位于 `security/controller/UserManagementController.java`。
 
-Redis：
+## 4. 工作页与控制状态
 
-- `device:status:{deviceCode}`：设备在线状态，短 TTL。
-- `realtime:{pointCode}`：最新压力、位移、力、转速。
-- `run:state:{runId}`：当前状态机快照。
-- 当前单机版全局控制锁保存在进程内存中；服务重启后安全复位为全部模式断开。部署多实例前再改为 Redis 分布式锁。
+### 4.1 页面选轴和显示
 
-### 5.3 轴系设置页
+首次进入工作页，优先显示当前正在执行单通道动作的通道；没有该动作时显示第一个“尾轴” Tab。首次展示本身不向 PLC 发送选轴。此后点击其他 Tab 均调用 `POST /api/control/commands` 的 `SELECT_AXIS`：模拟器执行同一服务端校验并审计，不发送硬件脉冲；PLC 模式还需 `AllowSelectAxis`，发送对应选轴脉冲并等待 `CurrentChannel` 回显。拒绝或超时保留原 Tab；报警锁定、动作中、已启动锁定或许可不允许时不能切换。
 
-页面按六个测量点提供 Tab，每次只编辑和保存当前通道。标准值与该通道总值并排显示；总值单位 kN、精度 0.01，仅记录，不参与测量计算。后台按参数方案和测量点查询，记录不存在时新增，存在时更新，并递增方案版本、写入审计。
+工作页展示当前通道压力、位移、顶升力和电机转速，以及六通道船舶轴系 SVG。示意图仅表达相对位置，不代表比例。当前通道显示全局 PLC 状态，其余通道显示“待机”；每个通道显示任务类型或“无任务”。手动上升、下降在对应油缸显示方向箭头，暂停即停止位移动画；减少动画设置保留静态方向提示。
 
-表设计：
+### 4.2 许可、状态与安全边界
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `test_config` | `config_name`, `config_version`, `status`, `effective_at`, `remark` | 参数方案主表 |
-| `test_config_point` | `config_id`, `point_id`, `standard_force`, `total_value`, `manual_target_displacement`, `jacking_coefficient`, `max_displacement`, `motor_rpm`, `pressure_interval_mpa`, `hold_seconds` | 每点参数；压力间隔单位 MPa，总值只记录；不设置压力上限 |
-| `parameter_change_log` | `config_id`, `point_id`, `field_name`, `old_value`, `new_value`, `changed_by`, `changed_at` | 参数变更审计 |
+正常顺序是**选轴 → 接通模式 → 启动控制 → 执行业务动作**。手动和自动启动复用 PLC 原有启动原子点。启动后锁定轴系和模式；正常动作完成返回已启动的 READY 操作就绪态，只有停止、故障或断线撤销启动许可。停止是安全例外：即使许可失效或普通请求等待反馈，仍优先尝试发送停止；停止本身不代表自动泄压。
 
-校验在三处同时存在：前端即时提示、后端 Bean Validation、PLC 最终安全范围。
+PLC 模式每次轮询读取 14 项操作许可，平台要求反馈完整且不超过 3 秒；前端按许可与模式、启动、报警、动作状态共同决定按钮可用性，后端在下发前再次核验。任何 ACTIVE 或处理中报警都会锁定普通控制；全部关闭后仍须以新的 PLC 许可为准。缺失、过期或为假的许可按禁止处理。PLC 负责硬件急停、限位、故障检测及最终动作联锁，页面灰显不能替代 PLC 安全逻辑。
 
-### 5.4 显示数值页
+全局 `RunState` 约定为 `0 INIT / 10 IDLE / 20 STARTING / 25 READY / 30 RUNNING / 40 PAUSING / 50 PAUSED / 60 STOPPING / 70 STOPPED / 80 COMPLETED / 90 FAULT / 100 EMERGENCY_STOP`。原 `CurrentAction` 反馈点按任务类型使用：`0 NONE / 10 MANUAL_RISE / 20 MANUAL_FALL / 30 MANUAL_RELEASE / 40 AUTO_TEST / 50 AUTO_RELEASE`。这套新编码的平台解析已实现，PLC 工程及现场回显仍需验收。
 
-页面显示标准值、测量值、偏差量、偏差率和调整量，并可选择六个通道查看各自最新计算结果；调整系数仅 `ADMIN` 可查看和编辑，其他角色的接口响应不返回该字段。管理员修改后按最新拟合平均截距重新计算测量值和偏差，结果恢复为待保存。本页不展示压力、位移等原始采样。
+### 4.3 手动动作
 
-计算完成的结果先处于 `DRAFT`（待保存）状态。`ADMIN`、`ENGINEER`、`OPERATOR` 可显式保存，保存后状态变为 `SAVED`，对应原始采样才可在轴系曲线页或 1#/2# 曲线页的表格和坐标图中查看。重复保存保持幂等；结果重新拟合后恢复为待保存，必须再次确认。`ADMIN` 可删除本次结果，删除采用逻辑删除，同时将本次采样标为无效；任务、运行、曲线修订和操作审计保留。
+手动模式接通、启动和本通道位移清零后方可上升。目标位移取该通道在轴系设置中保存的自动目标位移，工作页不单独展示；每次上升前，将该值写入当前通道原有“顶升距离”点并回读确认，再发送上升脉冲；下一次上升仍须重新清零。目标未配置或零位失效时按钮禁用。手动下降、手动快泄、暂停/继续及停止使用各自原子命令。真实完成反馈以 PLC 为准；手动下降和快泄的现场完成判据须 PLC/液压工程师确认，不能把模拟器阈值当实机许可。
 
-表设计：
+### 4.4 自动测试
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `measurement_result` | `task_id`, `run_id`, `point_id`, `standard_force`, `p_up`, `p_down`, `p_mean`, `jacking_coefficient`, `measured_force`, `deviation`, `deviation_rate`, `adjustment_factor`, `adjustment_amount`, `result_status`, `saved_by`, `saved_at`, `deleted` | 计算结果、显式保存状态和逻辑删除标记 |
+自动模式接通后点击“启动自动控制”，PLC 应回显 `READY=25` 且任务类型 `NONE=0`。自动测试要求已启动、本通道已清零、参数完整、无未关闭报警、现场许可有效且设备空闲。平台创建任务和运行号，向 PLC 写入并回读**本次任务编号**及目标位移、电机转速、压力间隔（MPa）、保持时间，再发送自动测试命令。写入、回读或应答失败时不得把请求当成执行成功。标准值、总值和顶升系数用于平台计算，不作为 PLC 动作配方。
 
-`adjustment_amount` 在公式确认前允许为空，不以猜测公式生成正式值。
+真实 PLC 执行逐级顶升、压力间隔保持和下降；平台读取任务状态与稳定样本并持久化。模拟器只用于同一业务接口下的演示，不证明正式 PLC 已具备自动程序。自动测试暂停、继续和停止只作用于当前测试，完成后保留已启动许可；故障、断线或明确停止终止原任务，不自动续跑。
 
-### 5.5 轴系曲线页
+### 4.5 全部通道自动快泄
 
-页面：尾轴、中轴1、中轴2、飞轮四个概览；只有结果已保存时，选择后才显示该次压力、位移、顶升力原始采样表和大尺寸交互曲线。
+该入口独立标为“全局操作”，文案为“全部通道自动快泄”，点击后用原生 `dialog` 确认；页面选中的通道不决定快泄对象。页面展示六通道进度，并有独立的暂停/继续、停止按钮。运行期间锁定其他控制和 Tab；操作结束按原页面通道恢复展示。约定执行顺序为**尾轴 → 中轴2 → 中轴1 → 飞轮 → 1# → 2#**。当前设备网关调用现有自动快泄命令；该 PLC 命令在实机究竟覆盖哪些通道、按什么顺序执行，以及安全联锁，仍须现场核实，不能仅凭页面文案认定物理动作已经覆盖六通道。
 
-表设计：
+## 5. 轴系设置
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `measurement_sample` | `run_id`, `point_id`, `stage`, `sequence_no`, `captured_at`, `force_kn`, `displacement_mm`, `raw_payload_json`, `valid` | 上升/下降原始采样 |
-| `curve_fit_revision` | `run_id`, `point_id`, `direction`, `revision_no`, `source_type`, `p1_force`, `p1_displacement`, `p2_force`, `p2_displacement`, `x_intercept`, `algorithm_version`, `reason` | 自动或人工拟合线版本 |
+轴系设置页按通道维护标准值、总值、顶升系数、自动目标位移、电机转速、压力间隔及保持时间。压力间隔单位为 MPa，PLC 配方校验要求整数范围；力值单位 kN，位移单位 mm，电机转速单位 r/min。保存时校验字段并更新数据库配置及审计；不会因保存立即写 PLC。手动上升和自动测试发起时才分别下发其必要参数。标准值、总值不下发 PLC。
 
-规则：原始采样不物理删除；删除测量结果时将对应采样标为无效，并逻辑删除结果，保留任务、运行、拟合修订和审计记录。坐标图当前沿用已确认的力—位移曲线，压力和位移原始值同时保存在表格中。
+配置接口在 `measurement/controller` 下，以 `/api/points`、`/api/configs/{id}` 及其通道/手动目标子接口提供。配置变更不回写已保存的测量样本或结果；当前 `test_run` 表没有此前规划的专用配方快照列，若要保证任务启动后配方不可变，仍需单独核对和实施。
 
-### 5.6 1# / 2# 曲线页
+## 6. PLC 通信、轮询与批次采样
 
-与轴系曲线共用组件和两张表，只通过 `measurement_point.point_type = MAIN_ENGINE` 区分，不另建重复业务表。主机与轴系曲线的位移分度统一为 `0.01 mm`。
+`device` 包集中设备网关、S7 客户端、轮询器、模拟器和批次导入器。PLC 模式约每 200 ms 读取当前轴系、模式、任务类型、运行状态、故障码、传感器值、14 项操作许可和 15 个 DB12 故障位，并同步控制状态。SSE 推送运行和测点快照，Redis 快照缓存不可用时仍以 MySQL 和现场反馈为准。页面控制按钮不得仅凭发送脉冲成功而显示“已执行”。
 
-### 5.7 记录页
+自动测试的样本协议以任务编号锁存和回显隔离批次。PLC 应提供批次通道、上升/下降有效数量、逐条记录序号及稳定的位移和顶升力。平台按有效数量补读缺失记录：例如上次保存到第 1 条，下次发现有效数量为 5，则读取第 2～5 条；分段读取前后校验任务编号、通道、数量和记录序号。以运行号和序号幂等入库，数据库提交成功后才确认样本。收到完成状态还会重新读取批次头并补读一次；数量仍变化或有未确认记录时不结单。PLC 必须在确认前保留记录，点位和实际容量由工程师回填，平台不得猜测地址。
 
-页面：左侧项目/文件夹，右侧任务列表；支持搜索、查看、重命名、导出和受控删除。
+通信故障、报警或反馈错配使相关任务中止并锁定；重连只同步现场状态，不续跑旧任务。PLC 心跳/看门狗等现场安全机制必须由 PLC 工程师设计和验收；当前平台实现不能替代该安全功能。
 
-表设计：
+## 7. 任务、运行与实时数据
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `measurement_project` | `project_no`, `project_name`, `vessel_name`, `description`, `status` | 对应原图“文件夹” |
-| `test_task` | `project_id`, `task_no`, `task_name`, `config_id`, `operator_id`, `task_status`, `started_at`, `completed_at` | 一次完整测量任务 |
-| `export_record` | `task_id`, `export_type`, `file_name`, `file_path`, `exported_by`, `exported_at` | CSV/PDF 导出记录；确认需要文件导出后再实现 |
+自动运行的工作页优先消费 SSE；1.5 秒未收到事件时，每秒查询 `GET /api/runs/{runId}/realtime` 的 Redis 短期快照，并核对运行号。缓存只服务于显示，不承担采样持久化。
 
-首版不引入对象存储；导出文件可即时生成。只有明确需要长期保存附件时再增加文件存储。
+`task` 包管理任务与运行，`device` 包处理设备快照，`measurement_sample` 保存上升/下降阶段的顶升力（kN）和位移（mm）。压力与电机转速用于实时监视，不写入该样本表。自动测试创建任务、运行、接收稳定样本、结束或故障；直接运行命令接口也走审计与控制校验。实时页面使用 `GET /api/runs/{runId}/events`、`GET /api/points/{pointCode}/events` 的 SSE 和运行/测点 API，数据库数据是可追溯依据。
 
-### 5.8 报警页
+## 8. 曲线、测量数值与结果
 
-页面分为“活动报警、处理中报警、已关闭报警”三个页签：`ACTIVE` 进入活动报警，
-`ACKNOWLEDGED/RECOVERED` 进入处理中报警，`CLOSED` 进入已关闭报警。各页签支持按报警编码、
-来源或内容关键词、报警级别和发生时间范围筛选，并采用服务端分页；列表不定时自动刷新。
-新报警通过 SSE 弹出一次红色提示并播放一次声音，重新登录或刷新页面不重放历史报警，
-但顶部报警中心持续以红色角标显示 `ACTIVE` 数量。
+“轴系曲线”和“1# / 2# 曲线”由原生 JavaScript/SVG 绘制上升、下降样本及拟合线。曲线服务选择每个阶段斜率最大的相邻有效两点计算线性段和 x 截距；修订写入 `curve_fit_revision`，管理员可以人工调整拟合端点，保留历史版本。
 
-表设计：
+“测量数值”页展示所选通道的已完成任务计算值，结果先为草稿，用户明确点击保存后变为 `SAVED`。测量值按上升、下降拟合线的 x 截距均值乘顶升系数计算；偏差量为测量值减标准值；标准值为 0 时偏差率为空。管理员修改系数后重新计算并回到草稿。调整量公式尚未由业务方确认，保持空值。任务删除统一在测量记录页操作。
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `alarm_event` | `alarm_code`, `alarm_level`, `source_name`, `message`, `status`, `deduplication_key`, `occurred_at`, `updated_at` | 一次报警事件；PLC未关闭报警使用唯一防重键，模拟报警不使用防重键 |
-| `alarm_action` | `alarm_id`, `action_type`, `from_status`, `to_status`, `remark`, `acted_by`, `acted_at` | 确认、恢复、关闭的不可覆盖处理轨迹 |
+主要接口为 `/api/runs/{runId}/samples`、`/api/runs/{runId}/curve-fit`、`/api/runs/{runId}/result`、`/api/runs/{runId}/result/save`、`/api/results/latest`；权限仍由各 Controller 校验。
 
-安全规则：任一新报警立即停止一切软件动作，包括手动快泄和自动快泄，并锁定全部控制。
-只有管理员可严格按 `ACTIVE → ACKNOWLEDGED → RECOVERED → CLOSED` 处理；PLC信号未恢复为0时
-不能标记恢复，全部报警关闭后只解除锁定，不自动恢复原模式或动作。真实硬件急停和安全联锁仍由 PLC/控制器兜底。
+## 9. 测量记录
 
-### 5.9 通用操作审计
+记录页提供任务号、名称、通道等条件的分页查询和 CSV 导出，使用 `GET /api/records`、`/api/records/export`。列表、计数和导出只包含运行模式为 `AUTOMATIC` 且状态为 `COMPLETED` 或 `STOPPED` 的未删除任务，不要求测量结果已保存。
 
-| 表 | 关键字段 | 用途 |
-|---|---|---|
-| `sys_operation_log` | `user_id`, `module`, `operation`, `business_id`, `request_id`, `result`, `detail_json`, `operated_at` | 参数保存、控制命令、人工拟合、删除和报警复位审计 |
+曲线和测量数值页共用 `GET /api/records/completed` 选择当前通道已完成的自动测试，不以样本数或结果是否保存限制候选。有效升降样本不足时曲线页显示空曲线提示；无计算结果时数值页清空旧结果并提示。记录页仅对已完成任务提供“查看”；管理员可对列表中的已完成和已停止任务执行 `DELETE /api/records/{taskId}`。删除后任务、运行、结果逻辑删除，样本失效；曲线修订和审计历史保留。
 
-## 6. 自动测试反馈状态
+## 10. 报警中心与全页提示
 
-```text
-IDLE
-  → PRECHECK
-  → LIFT_START
-  → LIFTING
-  → PRESSURE_INTERVAL_REACHED
-  → HOLDING
-  → SAMPLE_UP
-  → 下一压力点 / MAX_DISPLACEMENT
-  → DESCEND_START
-  → LOWERING
-  → PRESSURE_INTERVAL_REACHED
-  → HOLDING
-  → SAMPLE_DOWN
-  → 下一压力点 / ZERO_PRESSURE
-  → COMPLETED
-```
+报警中心按 ACTIVE（活动）、ACKNOWLEDGED/历史 RECOVERED（处理中）、CLOSED（已关闭）分栏，提供级别、关键字、时间筛选与分页。新报警经 `/api/alarms/events` 的 SSE 在任意已登录页面弹窗并提示音；刷新页面不应重播已经消费的事件。报警来自 PLC 故障位、平台通信/处理故障及管理员模拟注入，来源决定关闭方式。
 
-自动测试启动前必须已有一次有效位移清零，并配置大于 0 的目标位移和 1～32767 MPa 的整数压力间隔。PLC 模式下 Java 不按上述节点逐条编排动作，只发送自动测试脉冲。PLC 每完成一次稳定采样便递增采样序号，并保持该次位移和顶升力；Java 轮询检测序号变化后按 `(runId, sequenceNo)` 幂等保存，且先保存最终采样再处理完成反馈。
+管理员可在活动报警中“标记”或“关闭”，处理中报警可“关闭”；其他角色无处理权限。活动报警直接关闭时先持久化为处理中，再尝试复位。PLC 报警按 15 个已映射 DB12 故障位做定向复位：写目标编号、回读、发送脉冲，只有对应故障位重新读为 0 才转 CLOSED；写入失败、超时、故障仍在或通信中断时留在处理中并记录原因。定向复位地址及 PLC 程序尚待回填，未配置时真实报警不能关闭。平台通信/处理报警只在对应流程恢复后关闭，模拟报警本地关闭。历史 `recover` 接口保留兼容，页面不提供该按钮。
 
-任意运行状态可进入 `PAUSED`、`STOPPING` 或 `FAULT`。恢复策略、故障后的安全泄压和断电重启恢复方式需与 PLC 方联合定义。
+未关闭报警同时作为普通控制的软件联锁；关闭全部报警后仍须等待有效 PLC 许可。报警处理动作写入 `alarm_action` 与统一操作日志。
 
-## 7. 接口初稿
+## 11. 操作日志
 
-| 方法 | 路径 | 用途 |
-|---|---|---|
-| `GET` | `/api/points` | 测量点及实时状态 |
-| `GET/PUT` | `/api/configs/{id}` | 参数方案读取与保存 |
-| `PUT` | `/api/configs/{id}/points/{pointCode}` | 新增或更新当前通道参数 |
-| `PUT` | `/api/configs/{id}/points/{pointCode}/manual-target` | 工作页新增或更新当前通道手动目标位移 |
-| `GET` | `/api/control/state` | 控制面板权威状态 |
-| `POST` | `/api/control/commands` | 模式、清零、手动启动与动作、暂停继续、停止、自动测试和自动快泄 |
-| `POST` | `/api/tasks` | 新建测量任务 |
-| `POST` | `/api/runs/{id}/commands` | 启动、暂停、停止、上升、下降、快泄 |
-| `GET` | `/api/runs/{id}/samples` | 已保存结果的原始采样数据；未保存返回业务冲突 |
-| `GET/POST` | `/api/runs/{id}/curve-fit` | 自动拟合和人工修订；`POST` 仅允许 `ADMIN` |
-| `GET` | `/api/results/latest?pointCode={code}` | 显示数值页按通道读取最新计算结果 |
-| `PATCH` | `/api/runs/{runId}/result/adjustment-coefficient` | 仅管理员修改调整系数并重新计算结果 |
-| `POST` | `/api/runs/{id}/result/save` | 显式保存结果；`ADMIN/ENGINEER/OPERATOR` 可操作 |
-| `DELETE` | `/api/runs/{id}/result` | 逻辑删除结果并使采样失效；仅 `ADMIN` |
-| `GET` | `/api/tasks/{id}/results` | 读取任务下未删除的测量结果 |
-| `GET` | `/api/alarms` | 报警列表 |
-| `POST` | `/api/alarms/{id}/actions` | 确认、处理、复位 |
-| `GET` | `/api/records` | 项目和任务归档 |
-| `GET` | `/stream/realtime` | 实时值和状态推送 |
+ADMIN、ENGINEER 可通过只读“操作日志”页和 `GET /api/operation-logs`、`/api/operation-logs/{id}` 查询时间、操作人、模块、动作、通道、来源及结果，筛选分页并查看请求编号、步骤和失败原因。人工控制、直接任务命令、报警处理各记一条业务操作，参数写入/回读、脉冲、PLC 反馈作为同条记录的步骤。周期心跳、样本确认等无人触发的协议流量不进此页面。
 
-## 8. 计算与数据质量
+普通命令先独立提交 `PENDING` 审计，再下发，最终为 `SUCCESS`、`REJECTED`、`FAILED` 或 `UNCONFIRMED`；审计首次写入失败时拒绝普通命令。停止安全优先：仍尝试发送，数据库写入失败时用 `AUDIT_SPOOL_DIR` 的持久文件按唯一事件号补偿回灌，并提示审计故障。已认证的无权限或格式错误请求记录为“未下发”；不保存密码、原始敏感请求体或密钥。历史报警动作由第十五阶段脚本幂等迁入统一日志，原报警历史继续保留。
 
-- 每个采样点必须保存统一时间戳、阶段、序号、顶升力和位移；不保存与顶升力重复的压力字段。
-- 同组力与位移必须来自同一设备采样周期或带有可验证的时间同步误差。
-- 曲线平滑只用于显示；正式计算默认使用原始有效点或经确认的滤波数据。
-- 自动拟合算法必须带版本号，历史结果能按原算法复算。
-- 人工拖线仅允许管理员操作，保存修改原因和前后值，不需要第二人复核。
-- 压力转顶升力的公式、标定系数和单位转换单独版本化。
+## 12. 接口、代码和验证入口
 
-## 9. 测试方案
+| 模块 | 主要 HTTP 入口 | 代码位置 |
+| --- | --- | --- |
+| 会话/用户 | `/api/session`、`/api/users`、`/api/users/roles`、`/api/users/me/password` | `security/` |
+| 设置/测点 | `/api/points`、`/api/configs/{id}` | `measurement/` |
+| 控制 | `/api/control/state`、`/api/control/commands` | `control/`、`device/` |
+| 任务/运行 | `/api/tasks`、`/api/runs/{runId}/commands`、`/api/runs/{runId}/events` | `task/`、`device/` |
+| 曲线/结果 | `/api/runs/{runId}/curve-fit`、`/api/runs/{runId}/result`、`/api/results/latest` | `curve/` |
+| 记录 | `/api/records`、`/api/records/completed`、`/api/records/export` | `record/` |
+| 报警 | `/api/alarms`、`/api/alarms/events`、`/api/alarms/{id}/close` | `alarm/` |
+| 审计 | `/api/operation-logs`、`/api/operation-logs/{id}` | `audit/` |
 
-1. 曲线数学测试：截距、中间线、异常斜率、重复点、零标准值。
-2. 状态机测试：正常升降、暂停恢复、超压、超位移、断连、重复命令。
-3. 权限测试：操作员不能修改拟合线，查看者不能发控制命令。
-4. 持久化测试：任务参数快照、采样顺序、人工修订版本不可覆盖。
-5. 设备通讯测试：模拟模式验证页面和算法，PLC 模式验证点位、脉冲顺序、反馈超时和禁止降级。
-6. 浏览器测试：页面切换、曲线端点拖拽、不同分辨率和误操作确认。
+实现从 Controller 进入 Service，Mapper 放在各自 `mapper` 包，DTO 放在 `dto` 包；页面入口为 `src/main/resources/static/prototype/index.html`、`app.js`、`styles.css`。数据库结构以 `database/schema.sql` 与对应增量脚本为准。开发回归使用 Maven 测试、`src/test/js/control-panel.test.js`、原型结构 Node 检查、JavaScript 语法检查及 `git diff --check`；实机 PLC、浏览器和既有 MySQL 的验收分别记录，不能用模拟器通过替代。
 
-## 10. 实施顺序
+## 13. 待完成与现场验收门槛
 
-1. 当前阶段：页面与业务字段评审。
-2. 确认 PLC、传感器、通道映射、单位和算法。
-3. 建库并完成用户、参数、记录、报警基础模块。
-4. 实现设备模拟器和自动状态机测试。
-5. 接入真实 PLC，只替换设备通信边界。
-6. 实现曲线拟合、人工修订和结果确认。
-7. 联调安全联锁、断连恢复、报表与现场验收。
+1. **PLC 点位与正式程序：**回填 14 项操作许可、状态/任务反馈、自动测试任务编号及批次缓冲区、样本确认、定向报警复位等地址和类型；核对 TIA 正式工程与现场程序。详见 `PLC与平台通讯接口整改清单.md`、`PLC-S7-1200通讯配置说明.md` 和 `PLC控制程序优化需求-平台对接版.md`。
+2. **控制安全：**验证选轴回显、重复选轴和 STOP 幂等、报警联锁、许可过期、通信断线、手动下降/快泄完成条件，以及自动快泄实际六通道范围和顺序。PLC/液压工程师完成安全审核后才可启用真实动作。
+3. **采样与结果：**联调自动测试配方回读、任务编号锁存、跨轮询补读、完成后二次补读和样本确认；核定记录容量、断电策略与不可覆盖窗口。修复第 9 节的保存后展示规则；核实是否需要持久化任务配方快照。
+4. **部署与页面：**在备份后的既有库执行必要增量脚本，验收操作日志补偿目录、全页报警提示、按钮灰显及各角色操作。当前自动化回归通过不代表上述现场验收已完成。
 
-### 当前实现状态（2026-11-18）
-
-- 已完成第 3、4、6 项的软件实现：数据库基础模块、同级互斥的手动/自动控制面板、内存控制状态机、手动/自动暂停继续与停止、自动稳定点采样、曲线拟合/管理员修订、结果显式保存与逻辑删除、保存后曲线可见、记录导出和报警强制停机。手动操作不创建任务、运行或采样记录，只下发设备动作并用实时位移执行目标值兜底停止。
-- 已实现 PLC4X S7 通讯、DB100 固定点位、DB12 报警轮询、反馈驱动状态、动作开始前参数写入回读和自动采样保存；手动目标复用各通道原有“顶升距离”字段，真实 PLC 验收仍依赖清零与反馈点位地址和现场硬件。
-- 原计划中的项目文件夹、项目/任务记录删除和调整量计算因业务规则不完整保持禁用或空值；单次测量结果删除已按逻辑删除实现。
-
-## 11. 必须确认的问题
-
-1. 已确认 S7-1200、S7 协议（ISO-on-TCP）及《点位表0505.xlsx》；手动目标复用 DB100 原“顶升距离”，仍需提供六通道清零和各反馈点的实际地址与枚举确认。
-2. 请提供六个测量点对应的阀组、称重传感器和位移传感器最终结构资料。
-3. 压力传感器、称重传感器和位移传感器的型号、量程、精度、单位及标定公式是什么？
-4. 六通道自动快泄对应的 PLC 输出点、动作确认信号和硬件超时是多少？软件范围已确定为全部通道。
-5. 记录删除是否可恢复，数据和操作日志需要保存多久？
+调整量公式、真实传感器标定及现场安全阈值保持待业务方和 PLC/液压工程师确认；未确认前不得补出默认公式或实机判据。

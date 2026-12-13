@@ -1,5 +1,7 @@
 package com.shafting.weighing.device.service;
 
+import com.shafting.weighing.audit.service.OperationAuditService;
+
 import com.shafting.weighing.device.config.PlcProperties;
 import jakarta.annotation.PreDestroy;
 import org.apache.plc4x.java.DefaultPlcDriverManager;
@@ -50,6 +52,7 @@ public class S7PlcClient {
      */
     public void pulse(String address) {
         ensurePlcMode();
+        OperationAuditService.beforeWrite("PULSE", Map.of("address", address));
         ioLock.lock();
         try {
             writeInternal(Map.of(VALUE_ALIAS, new TagValue(address, true)));
@@ -62,6 +65,10 @@ public class S7PlcClient {
                 // 即使等待过程被中断，也必须尽力复位按钮位，避免 PLC 持续收到接通信号。
                 writeInternal(Map.of(VALUE_ALIAS, new TagValue(address, false)));
             }
+            OperationAuditService.step("PULSE", address, "CONFIRMED_WRITE", null);
+        } catch (RuntimeException exception) {
+            OperationAuditService.step("PULSE", address, "FAILED", exception.getMessage());
+            throw exception;
         } finally {
             ioLock.unlock();
         }
@@ -72,10 +79,12 @@ public class S7PlcClient {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         while (System.nanoTime() < deadline) {
             if (readInt(address) == expectedValue) {
+                OperationAuditService.step("FEEDBACK", Map.of("address", address, "expected", expectedValue), "CONFIRMED", null);
                 return;
             }
             sleepPollingInterval();
         }
+        OperationAuditService.step("FEEDBACK", address, "TIMEOUT", "状态确认超时");
         throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT,
                 "PLC 状态确认超时，期望值：" + expectedValue);
     }
@@ -86,10 +95,12 @@ public class S7PlcClient {
         while (System.nanoTime() < deadline) {
             BigDecimal difference = readDecimal(address).subtract(expectedValue).abs();
             if (difference.compareTo(tolerance) <= 0) {
+                OperationAuditService.step("FEEDBACK", Map.of("address", address, "expected", expectedValue), "CONFIRMED", null);
                 return;
             }
             sleepPollingInterval();
         }
+        OperationAuditService.step("FEEDBACK", address, "TIMEOUT", "位移清零确认超时");
         throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "PLC 位移清零确认超时");
     }
 
@@ -137,10 +148,13 @@ public class S7PlcClient {
                 Object value = response.getObject(alias);
                 values.put(alias, value);
             }
+            OperationAuditService.step("READBACK", values, "CONFIRMED", null);
             return values;
         } catch (ResponseStatusException exception) {
+            OperationAuditService.step("READBACK", addresses, "FAILED", exception.getReason());
             throw exception;
         } catch (Exception exception) {
+            OperationAuditService.step("READBACK", addresses, "FAILED", "PLC 读取失败");
             invalidateConnection();
             throw communicationFailure("读取", exception);
         } finally {
@@ -155,6 +169,7 @@ public class S7PlcClient {
      */
     public void writeValues(Map<String, Object> values) {
         ensurePlcMode();
+        OperationAuditService.beforeWrite("WRITE", values);
         ioLock.lock();
         try {
             Map<String, TagValue> aliases = new LinkedHashMap<>();
@@ -163,6 +178,10 @@ public class S7PlcClient {
                 aliases.put("value" + index++, new TagValue(entry.getKey(), entry.getValue()));
             }
             writeInternal(aliases);
+            OperationAuditService.step("WRITE", values.keySet(), "CONFIRMED_WRITE", null);
+        } catch (RuntimeException exception) {
+            OperationAuditService.step("WRITE", values.keySet(), "FAILED", exception.getMessage());
+            throw exception;
         } finally {
             ioLock.unlock();
         }

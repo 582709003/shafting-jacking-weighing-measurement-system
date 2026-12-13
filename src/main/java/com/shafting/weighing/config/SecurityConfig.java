@@ -1,5 +1,6 @@
 package com.shafting.weighing.config;
 
+import com.shafting.weighing.audit.service.OperationAuditService;
 import org.springframework.context.annotation.Bean;
 
 import org.springframework.context.annotation.Configuration;
@@ -36,13 +37,26 @@ public class SecurityConfig {
      * 具体角色限制由各 Controller 的 {@code @PreAuthorize} 声明。</p>
      */
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, OperationAuditService audit) throws Exception {
         AuthenticationEntryPoint apiAuthenticationEntryPoint = new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED);
         return http
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/login", "/prototype/styles.css", "/error").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(exceptions -> exceptions
+                        .accessDeniedHandler((request, response, exception) -> {
+                            // 安全层拒绝时没有经过业务入口，只保留账号与路径，不读取请求体。
+                            if (request.getUserPrincipal() != null && auditableControlPath(request.getRequestURI())) {
+                                try {
+                                    audit.denied(request.getUserPrincipal().getName(), "ACCESS_DENIED",
+                                            request.getRequestURI(), "无操作权限或 CSRF 校验失败");
+                                } catch (RuntimeException auditFailure) {
+                                    org.slf4j.LoggerFactory.getLogger(SecurityConfig.class)
+                                            .error("记录无权限控制请求失败", auditFailure);
+                                }
+                            }
+                            response.sendError(HttpStatus.FORBIDDEN.value());
+                        })
                         .defaultAuthenticationEntryPointFor(apiAuthenticationEntryPoint,
                                 new AntPathRequestMatcher("/api/**"))
                         .defaultAuthenticationEntryPointFor(new LoginUrlAuthenticationEntryPoint("/login"),
@@ -52,6 +66,12 @@ public class SecurityConfig {
                         .defaultSuccessUrl("/prototype/index.html", true))
                 .logout(logout -> logout.logoutSuccessUrl("/login?logout"))
                 .build();
+    }
+
+    private boolean auditableControlPath(String path) {
+        return "/api/control/commands".equals(path)
+                || path.matches("/api/runs/\\d+/commands")
+                || path.matches("/api/alarms/\\d+/(acknowledge|recover|close)");
     }
 
     /** 使用 BCrypt 保存和校验密码，不存储明文。 */

@@ -9,13 +9,92 @@ const script = fs.readFileSync(path.join(root, "src/main/resources/static/protot
 const styles = fs.readFileSync(path.join(root, "src/main/resources/static/prototype/styles.css"), "utf8");
 
 [
-    "manualModeButton", "autoModeButton", "manualStartButton", "autoStartButton", "targetDisplacementInput", "saveManualTargetButton",
+    "manualModeButton", "autoModeButton", "manualStartButton", "autoStartButton",
     "manualAscendButton", "manualDescendButton", "manualQuickReleaseButton", "manualPauseButton",
     "manualStopButton", "startAutoTestButton", "autoQuickReleaseButton", "autoPauseButton",
     "autoStopButton", "globalQuickReleasePauseButton", "globalQuickReleaseStopButton", "zeroDisplacementButton"
 ].forEach(id => assert.match(html, new RegExp(`id="${id}"`), `缺少控制组件 ${id}`));
 
 assert.match(script, /\/api\/control\/state/);
+assert.match(script, /controlState\.plcMode/);
+assert.match(script, /gate\("#manualAscendButton", "allowRise"/);
+assert.match(script, /plcPermissionFresh/);
+assert.match(script, /const blocked = button\.disabled \|\| softwareBlocked;[\s\S]*?button\.disabled = blocked \|\| !allowed\(key\)/,
+        "PLC 许可不得覆盖报警、模式、启动和动作状态算出的禁用条件");
+const renderControlSource = script.slice(script.indexOf("function renderControlState()"),
+        script.indexOf("function setButtonState(", script.indexOf("function renderControlState()")));
+function controlButtonsDisabled(alarmLocked, automaticStarted, allowAutoRelease, allowSelectAxis = true) {
+    const nodes = new Map();
+    const workTabs = [{ disabled: false }, { disabled: false }];
+    const q = selector => {
+        if (!nodes.has(selector)) nodes.set(selector, {
+            disabled: false, value: "",
+            classList: { toggle() {} }
+        });
+        return nodes.get(selector);
+    };
+    const channel = { pointCode: "TAIL_SHAFT", mode: "AUTO", action: "IDLE", automaticStarted,
+        manualStarted: false, paused: false, zeroed: true };
+    const permission = Object.fromEntries(["allowSelectAxis", "allowManualMode", "allowAutoMode",
+        "allowStart", "allowZero", "allowRise", "allowFall", "allowManualRelease", "allowAutoTest",
+        "allowAutoRelease", "allowPause", "allowResume", "allowReset"]
+        .map(key => [key, key === "allowAutoRelease" ? allowAutoRelease
+            : key === "allowSelectAxis" ? allowSelectAxis : true]));
+    vm.runInNewContext(`${renderControlSource}\nrenderControlState();`, {
+        q, qa: selector => selector === "#workChannelStrip button" ? workTabs : [],
+        selectedChannelState: () => channel, renderShaftVisual() {},
+        renderChannelLimits() {}, setButtonState() {}, actionName: value => value,
+        modeName: value => value, sessionContext: { roles: ["OPERATOR"] },
+        controlState: { alarmLocked, globalAction: "IDLE", channels: [channel], plcMode: true,
+            plcRunStateCode: 25, plcPermissionFresh: true, operationPermission: permission },
+        controlStateReceivedAt: Date.now(), configByPoint: new Map([["TAIL_SHAFT",
+            { manualTargetDisplacement: 1, maxDisplacement: 1, pressureIntervalMpa: 1 }]]),
+        activePointCode: "TAIL_SHAFT", manualTargetDirty: false, controlErrorUntil: 0,
+        controlErrorMessage: "", controlCommandPending: 0
+    });
+    return { release: q("#autoQuickReleaseButton").disabled, tab: workTabs[1].disabled };
+}
+assert.equal(controlButtonsDisabled(true, true, true).release, true, "未关闭报警优先于 PLC 许可");
+assert.equal(controlButtonsDisabled(false, false, true).release, true, "未启动自动控制时 PLC 许可不能启用快泄");
+assert.equal(controlButtonsDisabled(false, true, false).release, true, "PLC 拒绝快泄时按钮应禁用");
+assert.equal(controlButtonsDisabled(false, true, true).release, false, "无报警且状态就绪、PLC 许可时可以快泄");
+assert.equal(controlButtonsDisabled(true, false, true).tab, true, "报警期间不能切换通道 Tab");
+assert.equal(controlButtonsDisabled(false, false, true, false).tab, true, "PLC 未许可选轴时不能切换 Tab");
+assert.equal(controlButtonsDisabled(false, false, true).tab, false, "状态就绪且 PLC 许可时可切换 Tab");
+assert.match(script, /ACTIVE:.*acknowledge.*close/, "活动报警应同时提供标记和关闭");
+assert.match(script, /ACKNOWLEDGED:.*close.*RECOVERED:.*close/, "处理中报警应提供关闭");
+assert.doesNotMatch(script, /标记恢复/, "报警页面不再提供标记恢复");
+const initialChannelStart = script.indexOf("function initialWorkingPointCode(");
+const initialChannelEnd = script.indexOf("function selectedChannelState()", initialChannelStart);
+assert.ok(initialChannelStart >= 0 && initialChannelEnd > initialChannelStart,
+        "首次打开工作页应根据正在执行动作的通道选中页签");
+const initialChannelSource = script.slice(initialChannelStart, initialChannelEnd);
+function initialWorkingPointCode(channels) {
+    const context = { pointCodes: ["TAIL_SHAFT", "INTERMEDIATE_1", "INTERMEDIATE_2"], result: null,
+        state: { channels } };
+    vm.runInNewContext(`${initialChannelSource}\nresult = initialWorkingPointCode(state);`, context);
+    return context.result;
+}
+assert.equal(initialWorkingPointCode([
+    { pointCode: "TAIL_SHAFT", action: "IDLE" },
+    { pointCode: "INTERMEDIATE_1", action: "DESCENDING" }
+]), "INTERMEDIATE_1", "打开页面应选中正在执行下降的通道");
+assert.equal(initialWorkingPointCode([
+    { pointCode: "TAIL_SHAFT", action: "IDLE" },
+    { pointCode: "INTERMEDIATE_2", action: "AUTO_TEST", paused: true }
+]), "INTERMEDIATE_2", "暂停中的自动测试仍属于正在工作的通道");
+assert.equal(initialWorkingPointCode([
+    { pointCode: "TAIL_SHAFT", action: "IDLE", automaticStarted: true },
+    { pointCode: "INTERMEDIATE_1", action: "IDLE" }
+]), "TAIL_SHAFT", "仅已启动但没有动作时应默认第一个通道");
+assert.match(script, /if \(!initialWorkChannelSelected\)[\s\S]*?initialWorkChannelSelected = true[\s\S]*?initialWorkingPointCode\(controlState\)/,
+        "只应在首次取得控制状态时自动选中通道，后续轮询不覆盖用户选择");
+assert.match(script, /showWorkChannel\(pointCodes\.indexOf\(workingPointCode\)\)/,
+        "首次展示正在工作的通道时不应向 PLC 重发选轴命令");
+assert.match(script, /await sendControlCommand\("SELECT_AXIS", \{ pointCode: pointCodes\[index\] \}\);[\s\S]*?showWorkChannel\(index\)/,
+        "用户点击 Tab 应先确认 PLC 选轴，再切换页面通道");
+assert.match(script, /workChannelStrip button"\)\.forEach\(button => button\.disabled = [\s\S]*?controlState\.alarmLocked/,
+        "报警锁定时通道 Tab 应禁用");
 assert.match(script, /\/api\/control\/commands/);
 assert.match(script, /required><small>/);
 assert.match(script, /不能为空/);
@@ -26,8 +105,8 @@ assert.match(script, /startAutoTestButton"\)\.disabled[^;]+!channel\.automaticSt
         "自动测试应要求先启动自动控制");
 assert.match(script, /autoQuickReleaseButton"\)\.disabled[^;]+!channel\.automaticStarted/,
         "自动快泄应要求先启动自动控制");
-assert.match(script, /\/manual-target/);
-assert.match(script, /const canEditManualTarget = sessionContext\.roles\.some\(role => \["ADMIN", "ENGINEER"\]\.includes\(role\)\)/);
+assert.doesNotMatch(script, /\/manual-target/);
+assert.match(script, /const target = Number\(config\?\.maxDisplacement \|\| 0\)/);
 assert.match(script, /MANUAL_PAUSE/);
 assert.match(script, /manualAscendButton"\)\.disabled = !manualActionAllowed \|\| !channel\.zeroed/,
         "当前通道未清零时，上升按钮必须灰显");
@@ -163,6 +242,7 @@ function syncRunFor(action, runId = null) {
         activePointCode: "TAIL_SHAFT",
         currentRun: undefined,
         realtimeEvents: undefined,
+        closeRealtimeSubscription() {},
         subscribeRealtime: url => subscribedUrls.push(url)
     };
     vm.runInNewContext(`
@@ -180,5 +260,76 @@ assert.deepEqual(syncRunFor("ASCENDING").subscribedUrls, ["/api/points/TAIL_SHAF
         "手动动作期间应继续订阅当前通道实时数据");
 assert.deepEqual(syncRunFor("AUTO_TEST", 9).subscribedUrls, ["/api/runs/9/events"],
         "自动测量期间应按运行记录订阅实时数据");
-
-console.log("控制面板原型结构与状态样式检查通过");
+async function checkWorkTabSelection() {
+    const buttons = [];
+    const nodes = [];
+    const events = [];
+    const context = {
+        channels: ["尾轴", "中轴1"], pointCodes: ["TAIL_SHAFT", "INTERMEDIATE_1"],
+        schematicPoints: [{ pointCode: "TAIL_SHAFT", position: "13%", label: "尾轴" }],
+        activePointCode: "TAIL_SHAFT", controlState: { plcMode: true }, controlCommandPending: 0,
+        q: selector => selector === "#workChannelStrip" ? { append: button => buttons.push(button) }
+            : selector === "#shaftVisual" ? { append: node => nodes.push(node) } : null,
+        document: { createElement: () => ({ dataset: {}, style: { setProperty() {} },
+            addEventListener: (name, handler) => { if (name === "click") buttons.handlers.push(handler); } }) },
+        sendControlCommand: async (type, options) => events.push(`${type}:${options.pointCode}`),
+        showWorkChannel: index => events.push(`show:${index}`),
+        showControlError: error => events.push(`error:${error.message}`)
+    };
+    buttons.handlers = [];
+    const source = script.slice(script.indexOf("function renderChannelSelectors()"),
+            script.indexOf("function sparkline()", script.indexOf("function renderChannelSelectors()")));
+    vm.runInNewContext(`${source}\nrenderChannelSelectors();`, context);
+    assert.equal(buttons.length, 2, "应建立两个通道 Tab");
+    assert.equal(nodes.length, 1, "应建立船体测点");
+    buttons[1].disabled = false;
+    await buttons.handlers[1]();
+    assert.deepEqual(events, ["SELECT_AXIS:INTERMEDIATE_1", "show:1"], "PLC 确认后才切换 Tab");
+    events.length = 0;
+    context.sendControlCommand = async () => { throw new Error("PLC 选轴超时"); };
+    await buttons.handlers[1]();
+    assert.deepEqual(events, ["error:PLC 选轴超时"], "选轴失败不得切换页面通道");
+    events.length = 0;
+    context.controlState.plcMode = false;
+    context.sendControlCommand = async (type, options) => events.push(`${type}:${options.pointCode}`);
+    await buttons.handlers[1]();
+    assert.deepEqual(events, ["SELECT_AXIS:INTERMEDIATE_1", "show:1"],
+            "模拟器切换通道也应通过后端命令校验并留下操作记录");
+}
+async function checkRealtimeFallback() {
+    const start = script.indexOf("async function pollRealtimeSnapshot(");
+    const end = script.indexOf("function renderRealtime(", start);
+    assert.ok(start >= 0 && end > start, "自动测试需在实时事件中断时读取最新快照");
+    assert.match(script, /realtimePollTimer\s*=\s*setInterval/, "应持续检查实时事件是否中断");
+    assert.match(script, /currentRun\?\.subscriptionKey === subscriptionKey/, "手动操作也应启动补读定时器");
+    const received = [];
+    const requested = [];
+    const context = {
+        currentRun: { runId: 42, subscriptionKey: "run:42" },
+        apiFetch: async url => { requested.push(url); return { ok: true, status: 200,
+            json: async () => ({ runId: 42, processStage: "LIFTING" }) }; },
+        renderRealtime: snapshot => received.push(snapshot.processStage)
+    };
+    vm.runInNewContext(`${script.slice(start, end)}\nthis.pollRealtimeSnapshot = pollRealtimeSnapshot;`, context);
+    await context.pollRealtimeSnapshot("run:42");
+    assert.deepEqual(received, ["LIFTING"], "长连接断开时仍应更新自动阶段");
+    assert.deepEqual(requested, ["/api/runs/42/realtime"]);
+    context.currentRun = { runId: 43, subscriptionKey: "run:43" };
+    await context.pollRealtimeSnapshot("run:42");
+    assert.deepEqual(received, ["LIFTING"], "旧运行的迟到响应不得覆盖新运行");
+    context.currentRun = { runId: 42, subscriptionKey: "run:42" };
+    context.apiFetch = async () => ({ ok: true, status: 204 });
+    await context.pollRealtimeSnapshot("run:42");
+    assert.deepEqual(received, ["LIFTING"], "无新快照时保留当前显示");
+    context.currentRun = { pointCode: "TAIL_SHAFT", subscriptionKey: "point:TAIL_SHAFT" };
+    context.apiFetch = async url => { requested.push(url); return { ok: true, status: 200,
+        json: async () => ({ pointCode: "TAIL_SHAFT", processStage: "LOWERING" }) }; };
+    await context.pollRealtimeSnapshot("point:TAIL_SHAFT");
+    assert.deepEqual(requested, ["/api/runs/42/realtime", "/api/runs/42/realtime",
+        "/api/points/TAIL_SHAFT/realtime"],
+            "手动操作需读取当前通道的最新快照");
+    assert.deepEqual(received, ["LIFTING", "LOWERING"]);
+}
+checkWorkTabSelection().then(checkRealtimeFallback)
+        .then(() => console.log("控制面板原型结构与状态样式检查通过"))
+        .catch(error => { console.error(error); process.exitCode = 1; });

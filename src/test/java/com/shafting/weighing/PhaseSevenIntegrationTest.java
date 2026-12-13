@@ -13,6 +13,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.Map;
+import java.util.stream.StreamSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -41,6 +42,7 @@ class PhaseSevenIntegrationTest {
     @WithMockUser(username = "operator", roles = "OPERATOR")
     void shouldExposeCurveSamplesAfterTheWholeRunCompletes() throws Exception {
         long runId = createResult("INTERMEDIATE_1");
+        jdbcTemplate.update("UPDATE test_run SET mode='AUTOMATIC' WHERE id=?", runId);
 
         mockMvc.perform(get("/api/results/latest").param("pointCode", "INTERMEDIATE_1"))
                 .andExpect(status().isOk())
@@ -89,15 +91,45 @@ class PhaseSevenIntegrationTest {
     }
 
     @Test
+    @WithMockUser(username = "operator", roles = "OPERATOR")
+    void shouldListCompletedAutomaticTaskWithoutValidSamplesForBothPages() throws Exception {
+        long completedAutomatic = createResultDirectly("MAIN_ENGINE_1");
+        jdbcTemplate.update("UPDATE measurement_sample SET valid=0 WHERE run_id=?", completedAutomatic);
+        jdbcTemplate.update("UPDATE test_run SET mode='AUTOMATIC', state='COMPLETED', process_stage='COMPLETED' "
+                + "WHERE id=?", completedAutomatic);
+        long completedSimulated = createResultDirectly("MAIN_ENGINE_1");
+        jdbcTemplate.update("UPDATE test_run SET state='COMPLETED', process_stage='COMPLETED' WHERE id=?",
+                completedSimulated);
+        long stoppedAutomatic = createResultDirectly("MAIN_ENGINE_1");
+        jdbcTemplate.update("UPDATE test_run SET mode='AUTOMATIC', state='STOPPED', process_stage='STOPPED' "
+                + "WHERE id=?", stoppedAutomatic);
+
+        JsonNode rows = objectMapper.readTree(mockMvc.perform(get("/api/records/completed")
+                        .param("pointCode", "MAIN_ENGINE_1"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        var runIds = StreamSupport.stream(rows.spliterator(), false)
+                .map(row -> row.path("runId").asLong()).toList();
+        assertThat(runIds).contains(completedAutomatic)
+                .doesNotContain(completedSimulated, stoppedAutomatic);
+    }
+
+    @Test
     @WithMockUser(username = "admin", roles = "ADMIN")
-    void shouldLogicallyDeleteResultAndRawSamples() throws Exception {
+    void shouldLogicallyDeleteAutomaticRecordAndRawSamples() throws Exception {
         long runId = createResult("MAIN_ENGINE_2");
+        long taskId = jdbcTemplate.queryForObject("SELECT task_id FROM test_run WHERE id = ?", Long.class, runId);
+        String taskNo = jdbcTemplate.queryForObject("SELECT task_no FROM test_task WHERE id = ?", String.class, taskId);
+        jdbcTemplate.update("UPDATE test_run SET mode='AUTOMATIC', state='COMPLETED' WHERE id=?", runId);
         mockMvc.perform(post("/api/runs/{runId}/result/save", runId).with(csrf()))
                 .andExpect(status().isOk());
 
-        mockMvc.perform(delete("/api/runs/{runId}/result", runId).with(csrf()))
+        mockMvc.perform(delete("/api/records/{taskId}", taskId).with(csrf()))
                 .andExpect(status().isNoContent());
 
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT deleted FROM test_task WHERE id = ?", Integer.class, taskId)).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT deleted FROM test_run WHERE id = ?", Integer.class, runId)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT deleted FROM measurement_result WHERE run_id = ?", Integer.class, runId)).isEqualTo(1);
         assertThat(jdbcTemplate.queryForObject(
@@ -106,8 +138,21 @@ class PhaseSevenIntegrationTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM curve_fit_revision WHERE run_id = ?", Integer.class, runId)).isPositive();
         assertThat(jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM sys_operation_log WHERE module = 'RESULT' AND operation = 'DELETE'",
-                Integer.class)).isPositive();
+                "SELECT COUNT(*) FROM sys_operation_log WHERE module = 'TASK' AND operation = 'DELETE' AND business_id = ?",
+                Integer.class, taskId)).isEqualTo(1);
+        mockMvc.perform(get("/api/records").param("keyword", taskNo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(0));
+        mockMvc.perform(get("/api/tasks/{taskId}", taskId))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/runs/{runId}/samples", runId))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/runs/{runId}/result", runId))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/records/{taskId}", taskId).with(csrf()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(delete("/api/runs/{runId}/result", runId).with(csrf()))
+                .andExpect(status().isMethodNotAllowed());
     }
 
     @Test
@@ -138,12 +183,12 @@ class PhaseSevenIntegrationTest {
 
     @Test
     @WithMockUser(username = "viewer", roles = "VIEWER")
-    void shouldForbidViewerFromSavingOrDeletingResult() throws Exception {
+    void shouldForbidViewerFromSavingResultOrDeletingRecord() throws Exception {
         long runId = 1L;
 
         mockMvc.perform(post("/api/runs/{runId}/result/save", runId).with(csrf()))
                 .andExpect(status().isForbidden());
-        mockMvc.perform(delete("/api/runs/{runId}/result", runId).with(csrf()))
+        mockMvc.perform(delete("/api/records/{taskId}", 1L).with(csrf()))
                 .andExpect(status().isForbidden());
         mockMvc.perform(patch("/api/runs/{runId}/result/adjustment-coefficient", runId)
                         .with(csrf()).contentType(MediaType.APPLICATION_JSON)

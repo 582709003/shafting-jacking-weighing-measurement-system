@@ -162,43 +162,6 @@ public class MeasurementConfigService {
         return getConfig(configId);
     }
 
-    /**
-     * 保存工作页当前通道的手动目标位移；参数行不存在时按数据库默认值补建。
-     *
-     * @param configId 参数方案主键
-     * @param pointCode 当前工作通道编码
-     * @param request 手动目标位移，单位 mm
-     * @param username 当前登录账号
-     * @return 保存后的完整参数方案
-     */
-    @Transactional
-    public ConfigDto.ConfigResponse saveManualTarget(Long configId, String pointCode,
-                                                     ConfigDto.ManualTargetRequest request,
-                                                     String username) {
-        TestConfig config = requireConfig(configId);
-        MeasurementPoint point = requireEnabledPoint(pointCode);
-        TestConfigPoint configPoint = testConfigPointMapper.selectOne(
-                Wrappers.<TestConfigPoint>lambdaQuery()
-                        .eq(TestConfigPoint::getConfigId, configId)
-                        .eq(TestConfigPoint::getPointId, point.getId()));
-        if (configPoint == null) {
-            configPoint = new TestConfigPoint();
-            configPoint.setConfigId(configId);
-            configPoint.setPointId(point.getId());
-            configPoint.setManualTargetDisplacement(request.targetDisplacementMm());
-            testConfigPointMapper.insert(configPoint);
-        } else {
-            configPoint.setManualTargetDisplacement(request.targetDisplacementMm());
-            testConfigPointMapper.updateById(configPoint);
-        }
-        config.setConfigVersion(config.getConfigVersion() + 1);
-        testConfigMapper.updateById(config);
-        operationLogMapper.insertConfigUpdate(sysUserMapper.selectIdByUsername(username),
-                configId, serialize(Map.of("pointCode", pointCode,
-                        "manualTargetDisplacement", request.targetDisplacementMm())));
-        return getConfig(configId);
-    }
-
     private List<MeasurementPoint> enabledPoints() {
         return measurementPointMapper.selectList(Wrappers.<MeasurementPoint>lambdaQuery()
                 .eq(MeasurementPoint::getEnabled, ENABLED)

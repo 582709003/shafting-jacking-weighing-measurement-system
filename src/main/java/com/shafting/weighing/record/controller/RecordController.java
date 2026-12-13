@@ -3,14 +3,21 @@ package com.shafting.weighing.record.controller;
 import com.shafting.weighing.record.dto.RecordRow;
 import com.shafting.weighing.record.dto.RecordPageResponse;
 import com.shafting.weighing.record.mapper.RecordMapper;
+import com.shafting.weighing.record.service.RecordService;
 
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.nio.charset.StandardCharsets;
@@ -22,13 +29,15 @@ import java.util.List;
 public class RecordController {
 
     private final RecordMapper recordMapper;
+    private final RecordService recordService;
 
-    public RecordController(RecordMapper recordMapper) {
+    public RecordController(RecordMapper recordMapper, RecordService recordService) {
         this.recordMapper = recordMapper;
+        this.recordService = recordService;
     }
 
     /**
-     * 分页读取记录页任务，支持按任务编号、任务名称和测量点搜索，最新任务排在前面。
+     * 分页读取已完成或已停止的自动测试任务，支持按任务编号、任务名称和测量点搜索。
      *
      * @param page 页码，从 1 开始；小于 1 时按第 1 页处理
      * @param size 每页数量，允许 1～100；超出范围时自动限制
@@ -50,8 +59,8 @@ public class RecordController {
     }
 
     /**
-     * 曲线页切换通道时读取可选择的已完成测量任务。
-     * 登录用户均可读取；只有已完成上升、下降并保留两阶段有效采样的任务会返回。
+     * 曲线和测量数值页切换通道时共用已完成自动测试候选任务。
+     * 登录用户均可读取；采样或结果缺失不会从候选中排除。
      *
      * @param pointCode 六个测量点之一的稳定编码
      * @return 最近完成优先的任务、运行和测量结果摘要
@@ -62,7 +71,22 @@ public class RecordController {
     }
 
     /**
-     * 导出记录页全部任务，生成 Excel 可直接打开的 UTF-8 CSV。
+     * 测量记录页管理员点击指定任务的“删除”时，逻辑删除任务及关联数据。
+     * 成功返回 204 且无响应体；非管理员返回 403，请求必须通过 CSRF 校验。
+     *
+     * @param taskId 记录行对应的测量任务主键
+     * @param authentication 当前管理员，用于操作审计
+     * @throws org.springframework.web.server.ResponseStatusException 任务不存在返回 404，非已结束自动测试返回 409
+     */
+    @DeleteMapping("/{taskId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('ADMIN')")
+    public void delete(@PathVariable Long taskId, Authentication authentication) {
+        recordService.deleteRecord(taskId, authentication.getName());
+    }
+
+    /**
+     * 导出记录页全部已完成或已停止的自动测试任务，生成 Excel 可直接打开的 UTF-8 CSV。
      *
      * @return 带下载文件名和 UTF-8 BOM 的 CSV 字节流
      */

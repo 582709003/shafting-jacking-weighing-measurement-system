@@ -36,10 +36,11 @@ public final class PlcAlarmCatalog {
     }
 
     private static AlarmTag tag(String code, int byteOffset, int bitOffset, String message) {
-        return new AlarmTag(code, "%DB12.DBX" + byteOffset + "." + bitOffset + ":BOOL", message);
+        return new AlarmTag(code, "%DB12.DBX" + byteOffset + "." + bitOffset + ":BOOL",
+                byteOffset * 8 + bitOffset + 1, message);
     }
 
-    /** 单个 PLC 报警位的稳定编码、PLC4X 地址和页面说明。 */
-    public record AlarmTag(String code, String address, String message) {
+    /** 单个 PLC 报警位的稳定编码、PLC4X 地址、定向复位目标编号和页面说明。 */
+    public record AlarmTag(String code, String address, int resetTarget, String message) {
     }
 }

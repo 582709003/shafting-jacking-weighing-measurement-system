@@ -7,6 +7,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -19,11 +21,15 @@ import java.util.Map;
 @Service
 public class ControlStateService {
 
+    private static final Duration PERMISSION_MAX_AGE = Duration.ofSeconds(3);
+
     private final Map<String, MutableChannelState> channels = new LinkedHashMap<>();
     private boolean alarmLocked;
     private ControlDto.GlobalAction globalAction = ControlDto.GlobalAction.IDLE;
     private boolean globalPaused;
     private ControlDto.PlcRunState plcRunState;
+    private Map<String, Boolean> plcPermissions = Map.of();
+    private Instant plcPermissionAt;
 
     public ControlStateService() {
         addChannel("TAIL_SHAFT", "尾轴");
@@ -36,9 +42,41 @@ public class ControlStateService {
 
     /** 返回前端渲染所需的不可变状态快照。 */
     public synchronized ControlDto.ControlStateResponse snapshot() {
+        boolean fresh = plcPermissionAt != null && !Instant.now().isAfter(plcPermissionAt.plus(PERMISSION_MAX_AGE))
+                && plcPermissions.size() == ControlDto.PlcPermission.values().length;
         return new ControlDto.ControlStateResponse(alarmLocked, globalAction, globalPaused,
                 plcRunState == null ? null : plcRunState.code(),
-                channels.values().stream().map(MutableChannelState::snapshot).toList());
+                channels.values().stream().map(MutableChannelState::snapshot).toList(),
+                false, fresh ? plcPermissions : Map.of(), fresh);
+    }
+
+    /** 保存一次完整 PLC 许可快照；缺字段或异常值时丢弃整批，避免部分许可被误用。 */
+    public synchronized void updatePlcPermissions(Map<String, Boolean> permissions, Instant capturedAt) {
+        if (permissions == null || permissions.size() != ControlDto.PlcPermission.values().length
+                || java.util.Arrays.stream(ControlDto.PlcPermission.values())
+                .anyMatch(permission -> permissions.get(permission.key()) == null)) {
+            invalidatePlcPermissions();
+            return;
+        }
+        plcPermissions = Map.copyOf(permissions);
+        plcPermissionAt = capturedAt;
+    }
+
+    /** PLC 通讯或许可读数失效时立即清空许可。 */
+    public synchronized void invalidatePlcPermissions() {
+        plcPermissions = Map.of();
+        plcPermissionAt = null;
+    }
+
+    /** 真实 PLC 模式下按现场许可拦截普通控制命令。 */
+    public synchronized void requirePlcPermission(ControlDto.PlcPermission permission) {
+        ControlDto.ControlStateResponse state = snapshot();
+        if (!state.plcPermissionFresh()) {
+            throw conflict("PLC 操作许可缺失或过期，不能执行控制命令");
+        }
+        if (!Boolean.TRUE.equals(state.operationPermission().get(permission.key()))) {
+            throw conflict("PLC 操作许可禁止当前命令：" + permission.key());
+        }
     }
 
     /** 返回指定通道的不可变状态，主要供业务编排和测试使用。 */
@@ -91,6 +129,16 @@ public class ControlStateService {
                     && (!channel.pointCode.equals(pointCode) || channel.mode != mode)) {
                 throw conflict("控制已启动，请先断开当前模式再切换通道");
             }
+        }
+    }
+
+    /** 用户切换工作页通道前校验报警、动作及启动锁；PLC 许可由命令入口另行校验。 */
+    public synchronized void assertSelectAxisAllowed(String pointCode) {
+        requireUnlocked();
+        requireChannel(pointCode);
+        if (activeChannel() != null || globalAction != ControlDto.GlobalAction.IDLE
+                || channels.values().stream().anyMatch(channel -> channel.manualStarted || channel.automaticStarted)) {
+            throw conflict("控制已启动或动作执行中，不能切换通道");
         }
     }
 

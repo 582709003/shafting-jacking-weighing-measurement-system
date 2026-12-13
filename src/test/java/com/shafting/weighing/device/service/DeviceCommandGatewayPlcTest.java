@@ -19,11 +19,33 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.times;
 
 /** PLC 模式命令顺序测试。 */
 class DeviceCommandGatewayPlcTest {
+
+    @Test
+    void shouldSelectAxisAndAwaitCurrentChannelWithoutChangingMode() {
+        PlcProperties properties = plcProperties();
+        S7PlcClient client = mock(S7PlcClient.class);
+
+        new DeviceCommandGateway(properties, client).selectAxis("INTERMEDIATE_1");
+
+        InOrder order = inOrder(client);
+        order.verify(client).pulse("%DB100.DBX2.2:BOOL");
+        order.verify(client).awaitInt("%DB101.DBW0:INT", 3, properties.getFeedbackTimeoutMs());
+        verifyNoMoreInteractions(client);
+    }
+
+    @Test
+    void shouldSendUnconfirmedStopPulseWithoutWaitingForOrdinaryFeedback() {
+        S7PlcClient client = mock(S7PlcClient.class);
+        new DeviceCommandGateway(plcProperties(), client).pulseStop();
+        verify(client).pulse("%DB100.DBX0.4:BOOL");
+        verifyNoMoreInteractions(client);
+    }
 
     @Test
     void shouldSelectChannelBeforeConnectingManualMode() {

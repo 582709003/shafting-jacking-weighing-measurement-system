@@ -138,7 +138,7 @@ public class DeviceSimulator {
                 ignored -> new ManualSensorState());
         BigDecimal zero = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
         sensor.displacementMm = zero;
-        realtimePublisher.publish(new RealtimeSnapshot(null, null, pointCode, "IDLE", "PRECHECK",
+        publishManual(new RealtimeSnapshot(null, null, pointCode, "IDLE", "PRECHECK",
                 zero, 0, sensor.forceKn, Instant.now()));
     }
 
@@ -275,13 +275,13 @@ public class DeviceSimulator {
                 // 先停止设备，再更新页面状态，避免界面显示停止但设备仍继续顶升。
                 deviceCommandGateway.sendStop(pointCode);
                 manualSessions.remove(pointCode, session);
-                realtimePublisher.publish(manualSnapshot(session, reading, "STOPPED"));
+                publishManual(manualSnapshot(session, reading, "STOPPED"));
                 if (!automaticQuickReleasePoints.remove(pointCode)) {
                     controlStateService.finishAction(pointCode, null);
                 }
                 return;
             }
-            realtimePublisher.publish(manualSnapshot(session, reading, session.paused ? "PAUSED" : "RUNNING"));
+            publishManual(manualSnapshot(session, reading, session.paused ? "PAUSED" : "RUNNING"));
         }
     }
 
@@ -329,6 +329,12 @@ public class DeviceSimulator {
         return new RealtimeSnapshot(null, null, session.pointCode, state,
                 manualStage(session.action), reading.displacementMm(),
                 reading.motorRpm(), reading.forceKn(), reading.capturedAt());
+    }
+
+    /** 手动读数先短暂缓存，再推送事件，供事件连接中断时按通道补读。 */
+    private void publishManual(RealtimeSnapshot snapshot) {
+        realtimeStateStore.savePoint(snapshot);
+        realtimePublisher.publish(snapshot);
     }
 
     /** 手动实时快照使用现有阶段名称，以复用工作页流程显示。 */

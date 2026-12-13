@@ -1,5 +1,6 @@
 package com.shafting.weighing.control.service;
 
+import com.shafting.weighing.audit.service.OperationAuditService;
 import com.shafting.weighing.alarm.mapper.AlarmEventMapper;
 import com.shafting.weighing.control.dto.ControlDto;
 import com.shafting.weighing.device.config.PlcProperties;
@@ -8,15 +9,11 @@ import com.shafting.weighing.device.service.DeviceSimulator;
 import com.shafting.weighing.measurement.entity.MeasurementPoint;
 import com.shafting.weighing.measurement.entity.TestConfigPoint;
 import com.shafting.weighing.measurement.mapper.MeasurementPointMapper;
-import com.shafting.weighing.measurement.mapper.OperationLogMapper;
 import com.shafting.weighing.measurement.mapper.TestConfigPointMapper;
-import com.shafting.weighing.security.mapper.SysUserMapper;
 import com.shafting.weighing.task.dto.TaskDto;
 import com.shafting.weighing.task.service.MeasurementTaskService;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +24,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 编排工作页控制命令、任务持久化、PLC/模拟器设备边界和报警联锁。
@@ -48,9 +46,8 @@ public class ControlCommandService {
     private final MeasurementPointMapper pointMapper;
     private final TestConfigPointMapper configPointMapper;
     private final AlarmEventMapper alarmEventMapper;
-    private final OperationLogMapper operationLogMapper;
-    private final SysUserMapper userMapper;
-    private final ObjectMapper objectMapper;
+    private final OperationAuditService auditService;
+    private final ReentrantLock commandLock = new ReentrantLock(true);
 
     public ControlCommandService(ControlStateService stateService,
                                  MeasurementTaskService taskService,
@@ -60,9 +57,7 @@ public class ControlCommandService {
                                  MeasurementPointMapper pointMapper,
                                  TestConfigPointMapper configPointMapper,
                                  AlarmEventMapper alarmEventMapper,
-                                 OperationLogMapper operationLogMapper,
-                                 SysUserMapper userMapper,
-                                 ObjectMapper objectMapper) {
+                                 OperationAuditService auditService) {
         this.stateService = stateService;
         this.taskService = taskService;
         this.deviceSimulator = deviceSimulator;
@@ -71,9 +66,7 @@ public class ControlCommandService {
         this.pointMapper = pointMapper;
         this.configPointMapper = configPointMapper;
         this.alarmEventMapper = alarmEventMapper;
-        this.operationLogMapper = operationLogMapper;
-        this.userMapper = userMapper;
-        this.objectMapper = objectMapper;
+        this.auditService = auditService;
     }
 
     /** 应用重启后若数据库仍有未关闭报警，保持控制系统报警锁定。 */
@@ -84,38 +77,85 @@ public class ControlCommandService {
         }
     }
 
-    /** 返回控制面板当前完整状态。 */
+    /** 返回控制面板状态；同步外部入库或关闭的报警，避免页面沿用过期许可。 */
     public ControlDto.ControlStateResponse state() {
-        return stateService.snapshot();
+        ControlDto.ControlStateResponse snapshot = stateService.snapshot();
+        int openAlarms = alarmEventMapper.countOpenAlarms();
+        if (openAlarms > 0 && !snapshot.alarmLocked()) {
+            // 外部写入的报警未经过 AlarmService，首次发现时仍须停机并撤销启动许可。
+            emergencyStop("ACTIVE_ALARM");
+            snapshot = stateService.snapshot();
+        } else if (openAlarms == 0 && snapshot.alarmLocked()) {
+            clearAlarmLockWhenSafe();
+            snapshot = stateService.snapshot();
+        }
+        return new ControlDto.ControlStateResponse(snapshot.alarmLocked(), snapshot.globalAction(),
+                snapshot.globalPaused(), snapshot.plcRunStateCode(), snapshot.channels(),
+                plcProperties.isPlcMode(), snapshot.operationPermission(), snapshot.plcPermissionFresh());
     }
 
     /**
-     * 串行执行一条控制命令，并在成功后写入操作审计。
+     * 先独立提交人工操作审计，再串行执行控制命令；停止在审计不可用时仍优先发送。
      *
      * @param request 页面提交的统一命令
      * @param username 当前登录账号
      * @return 命令完成后的控制状态
      */
-    public synchronized ControlDto.ControlStateResponse execute(ControlDto.CommandRequest request,
-                                                                 String username) {
+    public ControlDto.ControlStateResponse execute(ControlDto.CommandRequest request, String username) {
+        boolean stop = request.commandType() == ControlDto.CommandType.MANUAL_STOP
+                || request.commandType() == ControlDto.CommandType.AUTO_STOP;
+        return auditService.capture(username, "CONTROL", request.commandType().name(), null,
+                plcProperties.isPlcMode() ? "PLC" : "SIMULATOR", request.pointCode(), request.commandNo(),
+                stop, () -> executeWithLock(request, username, stop));
+    }
+
+    private ControlDto.ControlStateResponse executeWithLock(ControlDto.CommandRequest request, String username,
+                                                             boolean stop) {
+        if (!commandLock.tryLock()) {
+            if (stop && plcProperties.isPlcMode()) {
+                // 普通命令等待 PLC 应答时先给现场一个停止脉冲；锁内再确认并最终停止。
+                deviceGateway.pulseStop();
+            }
+            commandLock.lock();
+        }
+        try {
+            return executeLocked(request, username);
+        } finally {
+            commandLock.unlock();
+        }
+    }
+
+    private ControlDto.ControlStateResponse executeLocked(ControlDto.CommandRequest request, String username) {
+        boolean stop = request.commandType() == ControlDto.CommandType.MANUAL_STOP
+                || request.commandType() == ControlDto.CommandType.AUTO_STOP;
+        if (!stop && alarmEventMapper.countOpenAlarms() > 0) {
+            if (!stateService.snapshot().alarmLocked()) {
+                emergencyStopLocked("ACTIVE_ALARM");
+            }
+            throw conflict("存在未关闭报警，不能执行控制命令");
+        }
         if (plcProperties.isPlcMode()) {
             Integer stateCode = stateService.snapshot().plcRunStateCode();
-            if (stateCode == null) {
+            if (stateCode == null && !stop) {
                 throw conflict("PLC 状态尚未同步，不能下发控制命令");
             }
-            ControlDto.PlcRunState plcState = ControlDto.PlcRunState.fromCode(stateCode);
-            boolean stop = request.commandType() == ControlDto.CommandType.MANUAL_STOP
-                    || request.commandType() == ControlDto.CommandType.AUTO_STOP;
-            if (plcState == ControlDto.PlcRunState.INIT || plcState == ControlDto.PlcRunState.FAULT
-                    || plcState == ControlDto.PlcRunState.EMERGENCY_STOP
-                    || (!stop && (plcState == ControlDto.PlcRunState.STARTING
-                    || plcState == ControlDto.PlcRunState.PAUSING
-                    || plcState == ControlDto.PlcRunState.STOPPING))) {
-                throw conflict("PLC 状态未就绪，不能执行当前命令：" + plcState);
+            if (!stop) {
+                ControlDto.PlcRunState plcState = ControlDto.PlcRunState.fromCode(stateCode);
+                if (plcState == ControlDto.PlcRunState.INIT || plcState == ControlDto.PlcRunState.FAULT
+                        || plcState == ControlDto.PlcRunState.EMERGENCY_STOP
+                        || plcState == ControlDto.PlcRunState.STARTING
+                        || plcState == ControlDto.PlcRunState.PAUSING
+                        || plcState == ControlDto.PlcRunState.STOPPING) {
+                    throw conflict("PLC 状态未就绪，不能执行当前命令：" + plcState);
+                }
+                for (ControlDto.PlcPermission permission : requiredPermissions(request.commandType())) {
+                    stateService.requirePlcPermission(permission);
+                }
             }
         }
         Long configId = request.configId() == null ? DEFAULT_CONFIG_ID : request.configId();
         switch (request.commandType()) {
+            case SELECT_AXIS -> selectAxis(requirePointCode(request));
             case MANUAL_CONNECT -> connectMode(requirePointCode(request), ControlDto.ControlMode.MANUAL);
             case MANUAL_DISCONNECT -> disconnectMode(requirePointCode(request), ControlDto.ControlMode.MANUAL);
             case AUTO_CONNECT -> connectMode(requirePointCode(request), ControlDto.ControlMode.AUTO);
@@ -146,13 +186,41 @@ public class ControlCommandService {
             case AUTO_RESUME -> resumeAutomatic(requirePointCode(request), request.commandNo());
             case AUTO_STOP -> stopAutomatic(requirePointCode(request), request.commandNo());
         }
-        ControlDto.ControlStateResponse response = stateService.snapshot();
-        writeAudit(request, username, response);
+        ControlDto.ControlStateResponse response = state();
         return response;
     }
 
+    private List<ControlDto.PlcPermission> requiredPermissions(ControlDto.CommandType command) {
+        return switch (command) {
+            case SELECT_AXIS -> List.of(ControlDto.PlcPermission.SELECT_AXIS);
+            case MANUAL_CONNECT -> List.of(ControlDto.PlcPermission.SELECT_AXIS, ControlDto.PlcPermission.MANUAL_MODE);
+            case AUTO_CONNECT -> List.of(ControlDto.PlcPermission.SELECT_AXIS, ControlDto.PlcPermission.AUTO_MODE);
+            case MANUAL_DISCONNECT -> List.of(ControlDto.PlcPermission.MANUAL_MODE);
+            case AUTO_DISCONNECT -> List.of(ControlDto.PlcPermission.AUTO_MODE);
+            case ZERO_DISPLACEMENT -> List.of(ControlDto.PlcPermission.ZERO);
+            case MANUAL_ENABLE, AUTO_ENABLE -> List.of(ControlDto.PlcPermission.START);
+            case MANUAL_ASCEND -> List.of(ControlDto.PlcPermission.RISE);
+            case MANUAL_DESCEND -> List.of(ControlDto.PlcPermission.FALL);
+            case MANUAL_QUICK_RELEASE -> List.of(ControlDto.PlcPermission.MANUAL_RELEASE);
+            case AUTO_TEST_START -> List.of(ControlDto.PlcPermission.AUTO_TEST);
+            case AUTO_QUICK_RELEASE -> List.of(ControlDto.PlcPermission.AUTO_RELEASE);
+            case MANUAL_PAUSE, AUTO_PAUSE -> List.of(ControlDto.PlcPermission.PAUSE);
+            case MANUAL_RESUME, AUTO_RESUME -> List.of(ControlDto.PlcPermission.RESUME);
+            case MANUAL_STOP, AUTO_STOP -> List.of();
+        };
+    }
+
     /** 报警发生时停止全部运行并锁定控制，故障码保存报警编码。 */
-    public synchronized void emergencyStop(String alarmCode) {
+    public void emergencyStop(String alarmCode) {
+        commandLock.lock();
+        try {
+            emergencyStopLocked(alarmCode);
+        } finally {
+            commandLock.unlock();
+        }
+    }
+
+    private void emergencyStopLocked(String alarmCode) {
         if (plcProperties.isPlcMode()) {
             String activePointCode = stateService.activePointCode();
             if (activePointCode != null && !"PLC_COMMUNICATION".equals(alarmCode)) {
@@ -171,10 +239,20 @@ public class ControlCommandService {
     }
 
     /** 全部报警关闭后解除锁定，但不恢复任何模式或动作。 */
-    public synchronized void clearAlarmLockWhenSafe() {
-        if (alarmEventMapper.countOpenAlarms() == 0) {
-            stateService.clearAlarmLock();
+    public void clearAlarmLockWhenSafe() {
+        commandLock.lock();
+        try {
+            if (alarmEventMapper.countOpenAlarms() == 0) {
+                stateService.clearAlarmLock();
+            }
+        } finally {
+            commandLock.unlock();
         }
+    }
+
+    private void selectAxis(String pointCode) {
+        stateService.assertSelectAxisAllowed(pointCode);
+        deviceGateway.selectAxis(pointCode);
     }
 
     private void connectMode(String pointCode, ControlDto.ControlMode mode) {
@@ -227,14 +305,14 @@ public class ControlCommandService {
         BigDecimal target = null;
         if (action == ControlDto.ChannelAction.ASCENDING) {
             TestConfigPoint config = requireConfigPoint(configId, point.getId());
-            target = validateAscent(config.getManualTargetDisplacement());
+            target = validateAscent(config.getMaxDisplacement());
         }
         boolean consumesZero = action == ControlDto.ChannelAction.ASCENDING;
         stateService.assertActionAllowed(pointCode, action, consumesZero);
         try {
             if (plcProperties.isPlcMode()) {
                 if (action == ControlDto.ChannelAction.ASCENDING) {
-                    // 每次上升都重新写入数据库已保存目标，避免 PLC 沿用上一次动作参数。
+                    // 每次上升重写轴系设置的自动目标位移，避免 PLC 沿用上一次动作参数。
                     deviceGateway.writeManualTarget(pointCode, target);
                 }
                 sendManualPlcAction(pointCode, action);
@@ -420,7 +498,7 @@ public class ControlCommandService {
 
     private BigDecimal validateAscent(BigDecimal target) {
         if (target == null || target.signum() <= 0) {
-            throw conflict("请先保存大于 0 mm 的手动目标位移");
+            throw conflict("请先在轴系设置中配置大于 0 mm 的自动目标位移");
         }
         return target.setScale(2, java.math.RoundingMode.HALF_UP);
     }
@@ -483,30 +561,8 @@ public class ControlCommandService {
                 .forEach(runId -> taskService.forceStop(runId, faultCode));
     }
 
-    private void writeAudit(ControlDto.CommandRequest request, String username,
-                            ControlDto.ControlStateResponse response) {
-        try {
-            operationLogMapper.insertOperation(userMapper.selectIdByUsername(username), "CONTROL",
-                    request.commandType().name(), stateService.activeRunId(),
-                    objectMapper.writeValueAsString(MapAudit.of(request, response)));
-        } catch (JsonProcessingException exception) {
-            throw new IllegalStateException("控制命令审计序列化失败", exception);
-        }
-    }
-
     private ResponseStatusException conflict(String message) {
         return new ResponseStatusException(HttpStatus.CONFLICT, message);
     }
 
-    /** 审计只保存命令和执行后安全状态，避免记录无关会话信息。 */
-    private record MapAudit(ControlDto.CommandRequest command,
-                            boolean alarmLocked,
-                            ControlDto.GlobalAction globalAction,
-                            boolean globalPaused) {
-
-        private static MapAudit of(ControlDto.CommandRequest command,
-                                   ControlDto.ControlStateResponse state) {
-            return new MapAudit(command, state.alarmLocked(), state.globalAction(), state.globalPaused());
-        }
-    }
 }

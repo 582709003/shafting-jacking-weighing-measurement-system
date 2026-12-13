@@ -30,6 +30,8 @@ server:
       timeout: 720m
 
 app:
+  audit:
+    spool-directory: ${AUDIT_SPOOL_DIR:${user.home}/.shafting-weighing/audit-spool}
   bootstrap:
     admin-password: ${ADMIN_INITIAL_PASSWORD:Admin@123}
   plc:
@@ -62,6 +64,23 @@ app:
     down-sequence-template: ${PLC_DOWN_SEQUENCE_TEMPLATE:}
     down-displacement-template: ${PLC_DOWN_DISPLACEMENT_TEMPLATE:}
     down-force-template: ${PLC_DOWN_FORCE_TEMPLATE:}
+    alarm-reset-target: ${PLC_ALARM_RESET_TARGET:}
+    alarm-reset-pulse: ${PLC_ALARM_RESET_PULSE:}
+    operation-permission:
+      allowSelectAxis: ${PLC_ALLOW_SELECT_AXIS:}
+      allowManualMode: ${PLC_ALLOW_MANUAL_MODE:}
+      allowAutoMode: ${PLC_ALLOW_AUTO_MODE:}
+      allowStart: ${PLC_ALLOW_START:}
+      allowStop: ${PLC_ALLOW_STOP:}
+      allowRise: ${PLC_ALLOW_RISE:}
+      allowFall: ${PLC_ALLOW_FALL:}
+      allowManualRelease: ${PLC_ALLOW_MANUAL_RELEASE:}
+      allowAutoTest: ${PLC_ALLOW_AUTO_TEST:}
+      allowAutoRelease: ${PLC_ALLOW_AUTO_RELEASE:}
+      allowPause: ${PLC_ALLOW_PAUSE:}
+      allowResume: ${PLC_ALLOW_RESUME:}
+      allowReset: ${PLC_ALLOW_RESET:}
+      allowZero: ${PLC_ALLOW_ZERO:}
     zero-displacement:
       TAIL_SHAFT: ${PLC_ZERO_TAIL_SHAFT:}
       INTERMEDIATE_1: ${PLC_ZERO_INTERMEDIATE_1:}

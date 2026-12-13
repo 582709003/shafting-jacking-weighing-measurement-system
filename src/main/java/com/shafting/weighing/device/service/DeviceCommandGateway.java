@@ -41,12 +41,20 @@ public class DeviceCommandGateway {
         if (!properties.isPlcMode()) {
             return;
         }
+        selectAxis(pointCode);
+        plcClient.pulse(PlcPointCatalog.control(modeControl(mode)));
+        plcClient.awaitInt(properties.getFeedbackMode(), mode == ControlDto.ControlMode.MANUAL ? 1 : 2,
+                properties.getFeedbackTimeoutMs());
+    }
+
+    /** 选择 PLC 轴系并等待读回目标通道；不发送模式或动作命令。 */
+    public void selectAxis(String pointCode) {
+        if (!properties.isPlcMode()) {
+            return;
+        }
         PlcPointCatalog.ChannelTags channel = PlcPointCatalog.channel(pointCode);
         plcClient.pulse(channel.selection());
         plcClient.awaitInt(properties.getFeedbackSelectedChannel(), channel.channelValue(),
-                properties.getFeedbackTimeoutMs());
-        plcClient.pulse(PlcPointCatalog.control(modeControl(mode)));
-        plcClient.awaitInt(properties.getFeedbackMode(), mode == ControlDto.ControlMode.MANUAL ? 1 : 2,
                 properties.getFeedbackTimeoutMs());
     }
 
@@ -225,11 +233,18 @@ public class DeviceCommandGateway {
         if (!properties.isPlcMode()) {
             return;
         }
-        plcClient.pulse(PlcPointCatalog.control(PlcPointCatalog.Control.STOP));
+        pulseStop();
         plcClient.awaitInt(properties.getFeedbackRunState(), ControlDto.PlcRunState.STOPPED.code(),
                 properties.getFeedbackTimeoutMs());
         plcClient.awaitInt(properties.getFeedbackAction(), ControlDto.PlcTaskType.NONE.code(),
                 properties.getFeedbackTimeoutMs());
+    }
+
+    /** 普通命令正在等待应答时先发送停止请求，不等待 Java 控制状态锁。 */
+    public void pulseStop() {
+        if (properties.isPlcMode()) {
+            plcClient.pulse(PlcPointCatalog.control(PlcPointCatalog.Control.STOP));
+        }
     }
 
     /** 同时读取指定通道的位移、顶升力和电机转速即时值。 */

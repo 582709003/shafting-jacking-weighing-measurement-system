@@ -29,6 +29,7 @@
         <button data-view="values">测量数值</button>
         <button data-view="records">测量记录</button>
         <button data-view="alarms" id="alarmNavButton">报警中心 <b id="alarmNavCount">0</b></button>
+        <button id="operationLogNavButton" hidden data-view="operation-logs">操作日志</button>
         <button id="userManagementNavButton" hidden data-view="users">用户管理</button>
     </nav>
 
@@ -103,10 +104,6 @@
                                 <button class="state-button is-off" id="manualModeButton"><span>●</span><b>接通手动</b></button>
                             </div>
                             <button class="state-button manual-enable-button is-off" id="manualStartButton"><span>▶</span><b>启动手动控制</b></button>
-                            <div class="target-save-row">
-                                <label class="target-input">目标位移 <input id="targetDisplacementInput" type="number" min="0.01" step="0.01" value="0.00"><small>mm</small></label>
-                                <button class="state-button is-off" id="saveManualTargetButton"><span>✓</span><b>保存</b></button>
-                            </div>
                             <div class="manual-actions">
                                 <button class="state-button action-button is-off" id="manualAscendButton"><span>↑</span><b>上升</b></button>
                                 <button class="state-button action-button is-off" id="manualDescendButton"><span>↓</span><b>下降</b></button>
@@ -164,13 +161,13 @@
         </section>
 
         <section class="page" data-page="values">
-            <div class="page-title"><div><p>测量结果确认</p><h1>显示数值界面</h1></div><div class="title-actions"><button class="danger-text" id="deleteResultButton" disabled>删除结果</button><button class="secondary" id="refreshResultButton">刷新结果</button><button class="primary" id="saveResultButton" disabled>保存结果</button></div></div>
+            <div class="page-title"><div><p>测量结果确认</p><h1>显示数值界面</h1></div><div class="title-actions"><button class="secondary" id="refreshResultButton">刷新结果</button><button class="primary" id="saveResultButton" disabled>保存结果</button></div></div>
             <section class="panel value-channel-panel">
                 <div class="panel-head"><div><p>通道选择</p><h2>选择本次需要确认的测量点</h2></div><span class="result-status draft" id="valueResultStatus">尚未读取</span></div>
                 <div class="value-channel-strip" id="valueChannelStrip"></div>
             </section>
             <section class="curve-task-filter value-task-filter" aria-label="显示数值已完成测量任务">
-                <label for="valueTaskSelect"><span>测量任务</span><b>选择已完成顶升和下降流程的任务</b></label>
+                <label for="valueTaskSelect"><span>测量任务</span><b>选择已完成自动测试任务</b></label>
                 <div class="task-select-tools"><input class="task-search" id="valueTaskSearch" data-task-search="valueTaskSelect" aria-label="搜索测量数值任务" placeholder="搜索任务名称、编号或完成时间" disabled><select id="valueTaskSelect"><option value="">请先选择通道</option></select></div>
                 <small id="valueTaskMeta">选择任务后显示该次标准值、测量值和偏差结果</small>
             </section>
@@ -200,13 +197,13 @@
             <div class="notice notice-info curve-save-notice" data-chart-notice="shaftCurveChart" role="status" aria-live="polite" hidden></div>
             <div class="curve-overview" id="shaftCurveTabs"></div>
             <section class="curve-task-filter" aria-label="轴系已完成测量任务">
-                <label for="shaftCurveTaskSelect"><span>测量任务</span><b>选择已完成顶升和下降流程的任务</b></label>
+                <label for="shaftCurveTaskSelect"><span>测量任务</span><b>选择已完成自动测试任务</b></label>
                 <div class="task-select-tools"><input class="task-search" id="shaftCurveTaskSearch" data-task-search="shaftCurveTaskSelect" aria-label="搜索轴系曲线任务" placeholder="搜索任务名称、编号或完成时间" disabled><select id="shaftCurveTaskSelect"><option value="">请先选择通道</option></select></div>
                 <small id="shaftCurveTaskMeta">选择任务后显示该次原始采样与曲线</small>
             </section>
             <div class="curve-workbench">
                 <section class="panel data-table-panel"><div class="panel-head"><div><p>已完成任务原始采样</p><h2 id="curveTableTitle">尾轴升降数据</h2></div><button class="ghost" id="exportCurveCsvButton" disabled>导出 CSV</button></div><table class="data-table"><thead><tr><th>序号</th><th>上升位移</th><th>上升力</th><th>下降位移</th><th>下降力</th></tr></thead><tbody id="curveDataBody"></tbody></table></section>
-                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>拖动拟合线的上、下端点进行人工修正</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整</span></div><div class="curve-chart" id="shaftCurveChart"></div><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
+                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>拖动或精确调整拟合线端点</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整，选中端点后可用方向键微调</span></div><div class="curve-chart" id="shaftCurveChart"></div><form class="curve-endpoint-editor" data-chart-editor="shaftCurveChart" hidden><strong data-endpoint-name>请选择拟合线端点</strong><label>顶升力 <input data-endpoint-force type="text" inputmode="decimal" aria-label="端点顶升力，单位 kN" disabled> kN</label><label>位移 <input data-endpoint-displacement type="text" inputmode="decimal" aria-label="端点位移，单位 mm" disabled> mm</label><button class="secondary" type="submit" disabled>应用坐标</button><span class="curve-step-tip">方向键：左右 0.1 kN，上下 0.01 mm；Shift ×10</span><small data-endpoint-error role="alert" hidden></small></form><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
             </div>
         </section>
 
@@ -215,21 +212,21 @@
             <div class="notice notice-info curve-save-notice" data-chart-notice="mainCurveChart" role="status" aria-live="polite" hidden></div>
             <div class="curve-overview two" id="mainCurveTabs"></div>
             <section class="curve-task-filter" aria-label="主机已完成测量任务">
-                <label for="mainCurveTaskSelect"><span>测量任务</span><b>选择已完成顶升和下降流程的任务</b></label>
+                <label for="mainCurveTaskSelect"><span>测量任务</span><b>选择已完成自动测试任务</b></label>
                 <div class="task-select-tools"><input class="task-search" id="mainCurveTaskSearch" data-task-search="mainCurveTaskSelect" aria-label="搜索1号2号曲线任务" placeholder="搜索任务名称、编号或完成时间" disabled><select id="mainCurveTaskSelect"><option value="">请先选择通道</option></select></div>
                 <small id="mainCurveTaskMeta">选择任务后显示该次原始采样与曲线</small>
             </section>
             <div class="curve-workbench">
                 <section class="panel data-table-panel"><div class="panel-head"><div><p>已完成任务原始采样</p><h2 id="mainCurveTableTitle">1# 升降数据</h2></div></div><table class="data-table"><thead><tr><th>序号</th><th>上升位移</th><th>上升力</th><th>下降位移</th><th>下降力</th></tr></thead><tbody class="shared-data-body"></tbody></table></section>
-                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>1# 顶升力—位移</h2></div><span class="drag-tip">0.01 mm · 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整</span></div><div class="curve-chart" id="mainCurveChart"></div><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
+                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>1# 顶升力—位移</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整，选中端点后可用方向键微调</span></div><div class="curve-chart" id="mainCurveChart"></div><form class="curve-endpoint-editor" data-chart-editor="mainCurveChart" hidden><strong data-endpoint-name>请选择拟合线端点</strong><label>顶升力 <input data-endpoint-force type="text" inputmode="decimal" aria-label="端点顶升力，单位 kN" disabled> kN</label><label>位移 <input data-endpoint-displacement type="text" inputmode="decimal" aria-label="端点位移，单位 mm" disabled> mm</label><button class="secondary" type="submit" disabled>应用坐标</button><span class="curve-step-tip">方向键：左右 0.1 kN，上下 0.01 mm；Shift ×10</span><small data-endpoint-error role="alert" hidden></small></form><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
             </div>
         </section>
 
         <section class="page" data-page="records">
             <div class="page-title"><div><p>试验归档</p><h1>记录界面</h1></div><div class="title-actions"><button class="secondary" id="exportRecordsButton">导出全部记录</button><button class="primary" id="newTaskFromRecordsButton">新建测量任务</button></div></div>
             <div class="record-layout">
-                <aside class="panel record-folders"><div class="panel-head"><div><p>测量目录</p><h2>任务归档</h2></div></div><button class="folder active"><span>▣</span><b>全部测量任务</b><small id="recordCount">正在加载</small></button><div class="notice">项目文件夹归类规则尚未确认，当前按任务统一归档。</div></aside>
-                <section class="panel record-list"><div class="panel-head"><div><p>数据库记录</p><h2>测量记录</h2></div><div class="search-box">⌕ <input id="recordSearch" placeholder="搜索任务或测量点"></div></div><table class="data-table wide-table"><thead><tr><th>任务编号</th><th>任务名称</th><th>测量点</th><th>测量值</th><th>状态</th><th>开始时间</th><th></th></tr></thead><tbody id="recordTableBody"></tbody></table><div class="record-pagination"><span id="recordPageInfo" role="status" aria-live="polite">第 1 / 1 页</span><div><button id="recordPreviousPage" class="ghost" type="button">上一页</button><button id="recordNextPage" class="ghost" type="button">下一页</button></div></div></section>
+                <aside class="panel record-folders"><div class="panel-head"><div><p>测量目录</p><h2>任务归档</h2></div></div><button class="folder active"><span>▣</span><b>自动测试记录</b><small id="recordCount">正在加载</small></button><div class="notice">仅显示已完成或已停止的自动测试任务。</div></aside>
+                <section class="panel record-list"><div class="panel-head"><div><p>数据库记录</p><h2>测量记录</h2></div><div class="search-box">⌕ <input id="recordSearch" placeholder="搜索任务或测量点"></div></div><div class="notice notice-info" id="recordActionNotice" role="status" aria-live="polite" hidden></div><table class="data-table wide-table"><thead><tr><th>任务编号</th><th>任务名称</th><th>测量点</th><th>测量值</th><th>状态</th><th>开始时间</th><th></th></tr></thead><tbody id="recordTableBody"></tbody></table><div class="record-pagination"><span id="recordPageInfo" role="status" aria-live="polite">第 1 / 1 页</span><div><button id="recordPreviousPage" class="ghost" type="button">上一页</button><button id="recordNextPage" class="ghost" type="button">下一页</button></div></div></section>
             </div>
         </section>
 
@@ -255,6 +252,25 @@
             </section>
         </section>
 
+        <section class="page" data-page="operation-logs">
+            <div class="page-title"><div><p>业务审计</p><h1>操作日志</h1></div><button class="secondary" id="refreshOperationLogsButton" type="button">刷新日志</button></div>
+            <div class="notice notice-info" id="operationAuditNotice" role="status" aria-live="polite" hidden></div>
+            <section class="panel alarm-workbench">
+                <div class="alarm-filters operation-log-filters" aria-label="操作日志筛选条件">
+                    <label>开始时间<input id="operationLogStart" type="datetime-local"></label>
+                    <label>结束时间<input id="operationLogEnd" type="datetime-local"></label>
+                    <label>操作人<input id="operationLogOperator" placeholder="登录账号"></label>
+                    <label>模块<select id="operationLogModule"><option value="">全部模块</option><option value="CONTROL">控制</option><option value="TASK">测量任务</option><option value="ALARM">报警</option><option value="CONFIG">设置</option><option value="CURVE">曲线</option><option value="RESULT">结果</option><option value="USER">用户</option></select></label>
+                    <label>结果<select id="operationLogResult"><option value="">全部结果</option><option value="SUCCESS">成功</option><option value="REJECTED">未下发</option><option value="FAILED">下发失败</option><option value="UNCONFIRMED">未确认</option><option value="PENDING">待执行</option><option value="DISPATCHING">执行中</option></select></label>
+                    <label>来源<select id="operationLogSource"><option value="">全部来源</option><option value="PLC">PLC</option><option value="SIMULATOR">模拟器</option><option value="PLATFORM">平台</option><option value="LEGACY">历史</option></select></label>
+                    <div><button class="primary" id="queryOperationLogsButton" type="button">查询</button><button class="secondary" id="resetOperationLogsButton" type="button">重置</button></div>
+                </div>
+                <div class="panel-head alarm-table-head"><div><p>按时间倒序</p><h2>业务操作记录</h2></div><span id="operationLogCount">0 条</span></div>
+                <table class="data-table wide-table operation-log-table"><thead><tr><th>时间</th><th>操作人</th><th>模块</th><th>操作</th><th>通道</th><th>来源</th><th>结果</th><th></th></tr></thead><tbody id="operationLogBody"></tbody></table>
+                <div class="record-pagination"><span id="operationLogPageInfo" role="status" aria-live="polite">第 1 / 1 页</span><div><button id="operationLogPreviousPage" class="ghost" type="button">上一页</button><button id="operationLogNextPage" class="ghost" type="button">下一页</button></div></div>
+            </section>
+        </section>
+
         <section class="page" data-page="users">
             <div class="page-title"><div><p>账号与权限</p><h1>用户管理</h1></div><div class="title-actions"><button class="secondary" id="refreshUsersButton" type="button">刷新用户</button><button class="primary" id="openCreateUserDialogButton" type="button">新增用户</button></div></div>
             <div class="notice notice-info" id="userManagementNotice" role="status" aria-live="polite">仅管理员可以新增用户、分配角色和重置其他用户密码。</div>
@@ -265,6 +281,9 @@
         </section>
     </main>
 </div>
+<dialog class="user-dialog operation-log-dialog" id="operationLogDialog" aria-labelledby="operationLogDialogTitle">
+    <div class="dialog-content"><div class="dialog-head"><div><p>只读审计</p><h2 id="operationLogDialogTitle">操作详情</h2></div><button type="button" data-dialog-close aria-label="关闭操作详情">×</button></div><div id="operationLogDetail"></div><div class="dialog-actions"><button class="secondary" type="button" data-dialog-close>关闭</button></div></div>
+</dialog>
 <dialog class="user-dialog" id="createUserDialog" aria-labelledby="createUserDialogTitle">
     <form id="createUserForm">
         <div class="dialog-head"><div><p>管理员操作</p><h2 id="createUserDialogTitle">新增用户</h2></div><button type="button" data-dialog-close aria-label="关闭新增用户对话框">×</button></div>

@@ -70,6 +70,12 @@ public class PlcProperties {
     private String downDisplacementTemplate;
     /** 下降顶升力 REAL 地址模板，单位 kN。 */
     private String downForceTemplate;
+    /** 定向报警复位目标 INT 写入点；地址待 PLC 工程师回填。 */
+    private String alarmResetTarget;
+    /** 定向报警复位 BOOL 脉冲点；地址待 PLC 工程师回填。 */
+    private String alarmResetPulse;
+    /** PLC 只读操作许可字段到 BOOL 地址的映射；现场地址待工程师回填。 */
+    private Map<String, String> operationPermission = new LinkedHashMap<>();
     /** 各通道独立位移清零 BOOL 命令点。 */
     private Map<String, String> zeroDisplacement = new LinkedHashMap<>();
     /** PLC 模式启动前校验现场必须提供的连接、反馈和清零点位，禁止使用猜测地址。 */
@@ -184,6 +190,12 @@ public class PlcProperties {
     public void setDownDisplacementTemplate(String value) { downDisplacementTemplate = value; }
     public String getDownForceTemplate() { return downForceTemplate; }
     public void setDownForceTemplate(String value) { downForceTemplate = value; }
+    public String getAlarmResetTarget() { return alarmResetTarget; }
+    public void setAlarmResetTarget(String value) { alarmResetTarget = value; }
+    public String getAlarmResetPulse() { return alarmResetPulse; }
+    public void setAlarmResetPulse(String value) { alarmResetPulse = value; }
+    public Map<String, String> getOperationPermission() { return operationPermission; }
+    public void setOperationPermission(Map<String, String> value) { operationPermission = value; }
     public Map<String, String> getZeroDisplacement() { return zeroDisplacement; }
     public void setZeroDisplacement(Map<String, String> value) { zeroDisplacement = value; }
 

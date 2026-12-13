@@ -43,12 +43,16 @@ async function apiFetch(...args) {
 let sessionContext;
 let currentConfigVersion = 1;
 let activePointCode = pointCodes[0];
+let initialWorkChannelSelected = false;
 let activeSettingsPointCode = pointCodes[0];
 let currentRun;
 let currentCurveRun;
 let currentValueResult;
 let activeResultPointCode = pointCodes[0];
 let realtimeEvents;
+let realtimePollTimer;
+let lastRealtimeEventAt = 0;
+let realtimePolling = false;
 let recordRows = [];
 const RECORD_PAGE_SIZE = 10;
 let recordPage = 1;
@@ -57,6 +61,8 @@ let recordSearchTimer;
 const ALARM_PAGE_SIZE = 10;
 let alarmPage = 1;
 let alarmTotalPages = 1;
+let operationLogPage = 1;
+let operationLogTotalPages = 1;
 let alarmGroup = "ACTIVE";
 let alarmEvents;
 let alarmAudioContext;
@@ -67,8 +73,10 @@ let controlState;
 let configByPoint = new Map();
 let controlErrorMessage = "";
 let controlErrorUntil = 0;
-let controlCommandPending = false;
-let manualTargetDirty = false;
+let controlCommandPending = 0;
+let controlRequestVersion = 0;
+let appliedControlVersion = 0;
+let controlStateReceivedAt = 0;
 let settingsSaving = false;
 const curveTasksBySelect = new Map();
 const curvePages = {
@@ -133,6 +141,7 @@ async function loadSession() {
     q("#logoutButton").textContent = `${sessionContext.username} · 退出`;
     q("#adjustmentCoefficientCard").hidden = !sessionContext.roles.includes("ADMIN");
     q("#userManagementNavButton").hidden = !sessionContext.roles.includes("ADMIN");
+    q("#operationLogNavButton").hidden = !sessionContext.roles.some(role => role === "ADMIN" || role === "ENGINEER");
 }
 
 async function loadSettingsConfig() {
@@ -147,14 +156,7 @@ async function loadSettingsConfig() {
     showSettingsNotice("info", canEdit
             ? `已加载“${config.configName}”第 ${config.configVersion} 版，保存后自动记录审计日志。`
             : `当前账号只读，正在查看“${config.configName}”第 ${config.configVersion} 版。`);
-    loadManualTargetInput();
     renderChannelLimits();
-}
-
-function loadManualTargetInput() {
-    const target = Number(configByPoint.get(activePointCode)?.manualTargetDisplacement || 0);
-    q("#targetDisplacementInput").value = target.toFixed(2);
-    manualTargetDirty = false;
 }
 
 async function saveSettingsConfig() {
@@ -199,6 +201,7 @@ async function saveSettingsConfig() {
         currentConfigVersion = config.configVersion;
         configByPoint = new Map(config.points.map(item => [item.pointCode, item]));
         renderSettingsForm();
+        renderControlState();
         showSettingsNotice("success",
                 `${channel}参数保存成功，当前方案版本为第 ${currentConfigVersion} 版。`);
     } catch (error) {
@@ -212,28 +215,11 @@ async function saveSettingsConfig() {
     }
 }
 
-async function saveManualTarget() {
-    const targetDisplacementMm = Number(q("#targetDisplacementInput").value);
-    if (targetDisplacementMm <= 0) throw new Error("手动目标位移必须大于 0 mm");
-    const response = await apiFetch(`/api/configs/1/points/${activePointCode}/manual-target`, {
-        method: "PUT",
-        headers: {
-            "Content-Type": "application/json",
-            [sessionContext.csrfHeaderName]: sessionContext.csrfToken
-        },
-        body: JSON.stringify({ targetDisplacementMm })
-    });
-    if (!response.ok) throw new Error(await responseError(response, "保存手动目标位移失败"));
-    const config = await response.json();
-    configByPoint = new Map(config.points.map(point => [point.pointCode, point]));
-    manualTargetDirty = false;
-    loadManualTargetInput();
-    renderControlState();
-}
-
 async function sendControlCommand(commandType, options = {}) {
-    if (controlCommandPending) return controlState;
-    controlCommandPending = true;
+    const stop = ["MANUAL_STOP", "AUTO_STOP"].includes(commandType);
+    if (controlCommandPending && !stop) return controlState;
+    const version = ++controlRequestVersion;
+    controlCommandPending++;
     renderControlState();
     const commandNo = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
     try {
@@ -246,7 +232,7 @@ async function sendControlCommand(commandType, options = {}) {
             body: JSON.stringify({
                 commandNo,
                 commandType,
-                pointCode: options.global ? null : activePointCode,
+                pointCode: options.global ? null : (options.pointCode || activePointCode),
                 targetDisplacementMm: options.targetDisplacementMm ?? null,
                 configId: 1
             })
@@ -255,21 +241,48 @@ async function sendControlCommand(commandType, options = {}) {
             const error = await response.json().catch(() => ({}));
             throw new Error(error.detail || error.message || `控制命令执行失败（${response.status}）`);
         }
-        controlState = await response.json();
-        syncCurrentRun();
+        const nextState = await response.json();
+        if (version >= appliedControlVersion) {
+            appliedControlVersion = version;
+            controlState = nextState;
+            controlStateReceivedAt = Date.now();
+            syncCurrentRun();
+        }
         return controlState;
     } finally {
-        controlCommandPending = false;
+        controlCommandPending--;
         renderControlState();
     }
 }
 
 async function loadControlState() {
-    const response = await apiFetch("/api/control/state");
-    if (!response.ok) throw new Error("读取控制状态失败");
-    controlState = await response.json();
-    syncCurrentRun();
-    renderControlState();
+    const commandVersionAtStart = controlRequestVersion;
+    try {
+        const response = await apiFetch("/api/control/state");
+        if (!response.ok) throw new Error("读取控制状态失败");
+        const nextState = await response.json();
+        if (commandVersionAtStart !== controlRequestVersion || controlCommandPending) return;
+        controlState = nextState;
+        controlStateReceivedAt = Date.now();
+        if (!initialWorkChannelSelected) {
+            initialWorkChannelSelected = true;
+            const workingPointCode = initialWorkingPointCode(controlState);
+            if (workingPointCode !== activePointCode) {
+                showWorkChannel(pointCodes.indexOf(workingPointCode));
+            }
+        }
+        syncCurrentRun();
+        renderControlState();
+    } catch (error) {
+        controlStateReceivedAt = 0;
+        renderControlState();
+        throw error;
+    }
+}
+
+function initialWorkingPointCode(state) {
+    return state.channels.find(channel => channel.action !== "IDLE"
+            && pointCodes.includes(channel.pointCode))?.pointCode || pointCodes[0];
 }
 
 function selectedChannelState() {
@@ -284,8 +297,7 @@ function syncCurrentRun() {
             : (manualAction || globalQuickRelease) ? `point:${selected.pointCode}` : undefined;
     // 待机不属于运行态，否则通道点击会被误判为动作中并禁止切换。
     if (!subscriptionKey) {
-        realtimeEvents?.close();
-        realtimeEvents = undefined;
+        closeRealtimeSubscription();
         currentRun = undefined;
         return;
     }
@@ -302,13 +314,43 @@ function syncCurrentRun() {
 }
 
 function subscribeRealtime(url) {
-    realtimeEvents?.close();
+    closeRealtimeSubscription();
+    lastRealtimeEventAt = 0;
     realtimeEvents = new EventSource(url);
-    realtimeEvents.addEventListener("measurement", event => renderRealtime(JSON.parse(event.data)));
+    realtimeEvents.addEventListener("measurement", event => {
+        lastRealtimeEventAt = Date.now();
+        renderRealtime(JSON.parse(event.data));
+    });
+    if (currentRun?.subscriptionKey) {
+        const subscriptionKey = currentRun.subscriptionKey;
+        realtimePollTimer = setInterval(() => {
+            if (!realtimePolling && currentRun?.subscriptionKey === subscriptionKey
+                    && Date.now() - lastRealtimeEventAt > 1500) {
+                realtimePolling = true;
+                pollRealtimeSnapshot(subscriptionKey).catch(() => {}).finally(() => { realtimePolling = false; });
+            }
+        }, 1000);
+    }
     realtimeEvents.onerror = () => {
         q("#runStateLabel").textContent = "实时连接中断，正在自动重连";
         q("#runStateLabel").classList.remove("live");
     };
+}
+
+function closeRealtimeSubscription() {
+    realtimeEvents?.close();
+    realtimeEvents = undefined;
+    clearInterval(realtimePollTimer);
+    realtimePollTimer = undefined;
+}
+
+async function pollRealtimeSnapshot(subscriptionKey) {
+    const [kind, id] = subscriptionKey.split(":");
+    const url = kind === "run" ? `/api/runs/${id}/realtime` : `/api/points/${id}/realtime`;
+    const response = await apiFetch(url, { cache: "no-store" });
+    if (!response.ok || response.status === 204) return;
+    const snapshot = await response.json();
+    if (currentRun?.subscriptionKey === subscriptionKey) renderRealtime(snapshot);
 }
 
 function renderRealtime(snapshot) {
@@ -326,8 +368,7 @@ function renderRealtime(snapshot) {
     renderProcessStage(snapshot.processStage);
     if (snapshot.state === "COMPLETED") {
         currentRun = { ...currentRun, state: "COMPLETED", processStage: snapshot.processStage };
-        realtimeEvents?.close();
-        realtimeEvents = undefined;
+        closeRealtimeSubscription();
         loadControlState().catch(() => {});
         finalizeCompletedRun().catch(error => q("#runStateLabel").textContent = error.message);
     }
@@ -390,7 +431,6 @@ function renderRunState() {
 function renderControlState() {
     if (!controlState || !sessionContext) return;
     const canControl = sessionContext.roles.some(role => ["ADMIN", "ENGINEER", "OPERATOR"].includes(role));
-    const canEditManualTarget = sessionContext.roles.some(role => ["ADMIN", "ENGINEER"].includes(role));
     const channel = selectedChannelState();
     const globalQuickRelease = controlState.globalAction === "AUTO_QUICK_RELEASE";
     const plcTransitioning = [0, 20, 40, 60, 90, 100].includes(controlState.plcRunStateCode);
@@ -399,14 +439,13 @@ function renderControlState() {
     const automatic = channel.mode === "AUTO";
     const idle = channel.action === "IDLE";
     const available = !controlState.alarmLocked;
+    const plcPermissionFresh = controlState.plcPermissionFresh && Date.now() - controlStateReceivedAt <= 3000;
     const globalPaused = controlState.globalPaused;
     const config = configByPoint.get(activePointCode);
-    const target = Number(q("#targetDisplacementInput").value);
-    const savedTarget = Number(config?.manualTargetDisplacement || 0);
+    const target = Number(config?.maxDisplacement || 0);
     const automaticTargetConfigured = Number(config?.maxDisplacement) > 0;
     const automaticConfigured = automaticTargetConfigured && Number(config?.pressureIntervalMpa) > 0;
     const targetValid = target > 0;
-    const targetSaved = !manualTargetDirty && target > 0 && target === savedTarget;
 
     setButtonState(q("#manualModeButton"), manual);
     q("#manualModeButton b").textContent = manual ? "断开手动" : "接通手动";
@@ -426,11 +465,6 @@ function renderControlState() {
     q("#autoStartButton").disabled = !canControl || !available || !automatic || !idle
             || anyAction || globalQuickRelease || channel.automaticStarted;
 
-    q("#targetDisplacementInput").disabled = !canEditManualTarget || !available || !manual || !idle || anyAction;
-    setButtonState(q("#saveManualTargetButton"), targetSaved);
-    q("#saveManualTargetButton b").textContent = targetSaved ? "已保存" : "保存";
-    q("#saveManualTargetButton").disabled = !canEditManualTarget || !available || !manual || !idle
-            || anyAction || globalQuickRelease || target <= 0 || targetSaved;
     q("#zeroDisplacementButton").disabled = !canControl || !available || channel.mode === "OFF"
             || !idle || globalQuickRelease || plcTransitioning;
     q("#zeroDisplacementButton").classList.toggle("zeroed", channel.zeroed);
@@ -443,9 +477,9 @@ function renderControlState() {
     const manualActionAllowed = canControl && available && manual && channel.manualStarted
             && idle && !anyAction && !globalQuickRelease;
     q("#manualAscendButton").disabled = !manualActionAllowed || !channel.zeroed
-            || !targetValid || !targetSaved;
-    q("#manualAscendButton").title = !targetSaved
-            ? "请先由管理员或工程师保存大于 0 mm 的目标位移"
+            || !targetValid;
+    q("#manualAscendButton").title = !targetValid
+            ? "请先在轴系设置中配置自动目标位移"
             : !channel.zeroed ? "请在手动模式下重新执行本通道位移清零" : "";
     q("#manualDescendButton").disabled = !manualActionAllowed;
     q("#manualQuickReleaseButton").disabled = !manualActionAllowed;
@@ -476,12 +510,49 @@ function renderControlState() {
     q("#globalQuickReleaseStopButton").disabled = !canControl || !available || !globalQuickRelease;
     setButtonState(q("#globalQuickReleaseStopButton"), false);
 
-    qa("#workChannelStrip button").forEach(button => button.disabled = anyAction || globalQuickRelease
-            || channel.manualStarted || channel.automaticStarted);
+    qa("#workChannelStrip button").forEach(button => button.disabled = !canControl || anyAction || globalQuickRelease
+            || controlState.alarmLocked || controlState.channels.some(item => item.manualStarted || item.automaticStarted)
+            || (controlState.plcMode && (!canControl || !plcPermissionFresh
+                    || controlState.operationPermission?.allowSelectAxis !== true)));
+    if (controlState.plcMode) {
+        const permission = controlState.operationPermission || {};
+        const allowed = key => plcPermissionFresh && permission[key] === true;
+        const gate = (id, key, softwareBlocked = false) => {
+            const button = q(id);
+            const blocked = button.disabled || softwareBlocked;
+            button.disabled = blocked || !allowed(key);
+            if (button.disabled && !blocked && canControl && available) {
+                button.title = plcPermissionFresh
+                        ? "PLC 当前未许可该操作" : "PLC 操作许可缺失或已过期";
+            }
+        };
+        gate("#manualModeButton", "allowManualMode", !manual && !allowed("allowSelectAxis"));
+        gate("#autoModeButton", "allowAutoMode", !automatic && !allowed("allowSelectAxis"));
+        gate("#manualStartButton", "allowStart", !manual || channel.manualStarted);
+        gate("#autoStartButton", "allowStart", !automatic || channel.automaticStarted);
+        gate("#zeroDisplacementButton", "allowZero", channel.mode === "OFF");
+        gate("#manualAscendButton", "allowRise", !targetValid);
+        gate("#manualDescendButton", "allowFall");
+        gate("#manualQuickReleaseButton", "allowManualRelease");
+        gate("#startAutoTestButton", "allowAutoTest", !automaticConfigured || !channel.zeroed);
+        gate("#autoQuickReleaseButton", "allowAutoRelease");
+        gate("#manualPauseButton", channel.paused ? "allowResume" : "allowPause", !manualAction);
+        gate("#autoPauseButton", channel.paused ? "allowResume" : "allowPause", !autoTestActive);
+        gate("#globalQuickReleasePauseButton", globalPaused ? "allowResume" : "allowPause", !globalQuickRelease);
+        ["#manualStopButton", "#autoStopButton", "#globalQuickReleaseStopButton"].forEach((id, index) => {
+            q(id).disabled = !canControl || ![manualAction, autoTestActive, globalQuickRelease][index];
+        });
+    }
     renderShaftVisual();
+    qa("[data-alarm-reset-required]").forEach(button => {
+        button.disabled = !(controlState.plcMode === false || plcPermissionFresh
+                && controlState.operationPermission?.allowReset === true);
+        button.title = button.disabled ? "PLC 故障复位许可缺失、过期或被拒绝" : "";
+    });
     q("#runStateLabel").textContent = Date.now() < controlErrorUntil ? controlErrorMessage
             : controlCommandPending ? "指令下发中，请等待 PLC 确认"
             : controlState.alarmLocked ? "报警锁定：请关闭全部报警后重新启用"
+            : controlState.plcMode && !plcPermissionFresh ? "PLC 操作许可缺失或已过期"
             : globalQuickRelease ? (globalPaused ? "全部通道自动快泄已暂停" : "全部通道自动快泄中")
             : channel.action !== "IDLE" ? (channel.paused ? `${actionName(channel.action)} · 已暂停` : actionName(channel.action))
             : channel.automaticStarted ? "自动控制已启动，等待任务"
@@ -489,7 +560,11 @@ function renderControlState() {
     q("#runStateLabel").classList.toggle("live", anyAction || globalQuickRelease);
     if (controlCommandPending) {
         qa("#workChannelStrip button, #zeroDisplacementButton, .control-panel button")
-                .forEach(button => button.disabled = true);
+                .forEach(button => {
+                    if (!button.matches("#manualStopButton, #autoStopButton, #globalQuickReleaseStopButton")) {
+                        button.disabled = true;
+                    }
+                });
     }
     renderChannelLimits();
 }
@@ -517,7 +592,7 @@ function renderChannelLimits() {
         pressureInterval <= 0 ? "压力间隔" : ""].filter(Boolean);
     q("#channelLimitText").textContent = missing.length > 0
             ? `${missing.join("、")}未配置，相关上升动作不可用`
-            : `自动目标 ${displacement.toFixed(2)} mm · 压力间隔 ${pressureInterval.toFixed(0)} MPa`;
+            : `压力间隔 ${pressureInterval.toFixed(0)} MPa`;
 }
 
 function renderValueChannelSelector() {
@@ -548,16 +623,27 @@ async function loadCompletedValueTasks(button) {
     const response = await apiFetch(`/api/records/completed?pointCode=${encodeURIComponent(activeResultPointCode)}`);
     if (!response.ok) throw new Error(await responseError(response, "读取已完成测量任务失败"));
     const tasks = await response.json();
+    const selectedRunId = q("#valueTaskSelect").value;
     setTaskOptions("valueTaskSelect", tasks);
-    button.querySelector("small").textContent = tasks.length ? `${tasks.length} 条已完成` : "暂无完整测量";
+    button.querySelector("small").textContent = tasks.length ? `${tasks.length} 条已完成` : "暂无已完成任务";
     q("#valueTaskMeta").textContent = tasks.length
-            ? `共 ${tasks.length} 条，按完成时间从新到旧排列` : "需完整执行上升和下降流程后才会出现在这里";
-    renderValueResultEmpty(tasks.length ? "请选择一条已完成测量任务" : "该通道暂无完整测量数据");
+            ? `共 ${tasks.length} 条，按完成时间从新到旧排列` : "该通道暂无已完成自动测试";
+    const selectedTask = tasks.find(task => String(task.runId) === selectedRunId);
+    if (selectedTask) await loadValueResultByRun(selectedTask.runId);
+    else {
+        currentValueResult = undefined;
+        renderValueResultEmpty(tasks.length ? "请选择一条已完成测量任务" : "该通道暂无完整测量数据");
+    }
 }
 
 async function loadValueResultByRun(runId) {
     q("#valueResultNotice").textContent = "正在读取所选任务的计算结果。";
     const response = await apiFetch(`/api/runs/${runId}/result`);
+    if (response.status === 404) {
+        currentValueResult = undefined;
+        renderValueResultEmpty("所选任务尚未生成计算结果");
+        return;
+    }
     if (!response.ok) throw new Error(await responseError(response, "所选任务尚未生成计算结果"));
     currentValueResult = await response.json();
     renderValueResult(currentValueResult);
@@ -576,7 +662,6 @@ function renderValueResult(pageResult) {
     renderMeasuredResult(pageResult.result);
     const canSave = sessionContext.roles.some(role => ["ADMIN", "ENGINEER", "OPERATOR"].includes(role));
     q("#saveResultButton").disabled = !canSave || saved;
-    q("#deleteResultButton").disabled = !sessionContext.roles.includes("ADMIN");
     q("#saveAdjustmentCoefficientButton").disabled = !sessionContext.roles.includes("ADMIN");
     q("#valueResultNotice").textContent = saved
             ? "该任务结果已保存。"
@@ -591,7 +676,6 @@ function renderValueResultEmpty(message) {
     q("#valueResultStatus").textContent = "无结果";
     q("#valueResultStatus").className = "result-status draft";
     q("#saveResultButton").disabled = true;
-    q("#deleteResultButton").disabled = true;
     q("#saveAdjustmentCoefficientButton").disabled = true;
     q("#valueResultNotice").textContent = message;
 }
@@ -610,20 +694,6 @@ async function saveCurrentValueResult() {
     if (!response.ok) throw new Error(await responseError(response, "保存结果失败"));
     currentValueResult = await response.json();
     renderValueResult(currentValueResult);
-}
-
-async function deleteCurrentValueResult() {
-    if (!currentValueResult) throw new Error("当前通道没有可删除结果");
-    if (!window.confirm(`确认删除${currentValueResult.pointName}本次结果和原始采样？该操作会写入审计日志。`)) return;
-    const response = await apiFetch(`/api/runs/${currentValueResult.runId}/result`, {
-        method: "DELETE",
-        headers: { [sessionContext.csrfHeaderName]: sessionContext.csrfToken }
-    });
-    if (!response.ok) throw new Error(await responseError(response, "删除结果失败"));
-    currentValueResult = undefined;
-    const activeButton = q("#valueChannelStrip button.active");
-    await loadCompletedValueTasks(activeButton);
-    renderValueResultEmpty("本次结果和原始采样已逻辑删除，任务、运行和曲线修订仍保留。");
 }
 
 async function saveAdjustmentCoefficient() {
@@ -650,26 +720,36 @@ async function responseError(response, fallback) {
     return error.detail || error.message || fallback;
 }
 
+function showWorkChannel(index) {
+    const channel = channels[index];
+    activePointCode = pointCodes[index];
+    qa("#workChannelStrip button").forEach((item, itemIndex) =>
+        item.classList.toggle("active", itemIndex === index));
+    q("#activeChannelLabel").textContent = channel;
+    q(".readings-panel h2").textContent = `${channel}实时数据`;
+    qa(".shaft-node", q("#shaftVisual")).forEach(item =>
+        item.classList.toggle("active", item.dataset.pointCode === activePointCode));
+    syncCurrentRun();
+    renderControlState();
+    renderChannelLimits();
+}
+
 function renderChannelSelectors() {
     const workStrip = q("#workChannelStrip");
     const shaftVisual = q("#shaftVisual");
     channels.forEach((channel, index) => {
         const button = document.createElement("button");
         button.className = index === 0 ? "active" : "";
+        button.disabled = true;
         button.innerHTML = `<span>${channel}</span><small>就绪</small>`;
-        button.addEventListener("click", () => {
-            if (currentRun && ["RUNNING", "PAUSED"].includes(currentRun.state)) return;
-            qa("button", workStrip).forEach(item => item.classList.remove("active"));
-            button.classList.add("active");
-            activePointCode = pointCodes[index];
-            loadManualTargetInput();
-            q("#activeChannelLabel").textContent = channel;
-            q(".readings-panel h2").textContent = `${channel}实时数据`;
-            qa(".shaft-node", shaftVisual).forEach(item =>
-                item.classList.toggle("active", item.dataset.pointCode === activePointCode));
-            syncCurrentRun();
-            renderControlState();
-            renderChannelLimits();
+        button.addEventListener("click", async () => {
+            if (!controlState || button.disabled || controlCommandPending || activePointCode === pointCodes[index]) return;
+            try {
+                await sendControlCommand("SELECT_AXIS", { pointCode: pointCodes[index] });
+                showWorkChannel(index);
+            } catch (error) {
+                showControlError(error);
+            }
         });
         workStrip.append(button);
     });
@@ -786,13 +866,19 @@ async function loadCompletedCurveTasks(pointCode, page, button) {
     if (!response.ok) throw new Error(await responseError(response, "读取已完成测量任务失败"));
     const tasks = await response.json();
     const select = q(`#${page.selectId}`);
+    const selectedRunId = select.value;
     select.dataset.pointCode = pointCode;
     setTaskOptions(page.selectId, tasks);
     button.querySelector("strong").textContent = String(tasks.length);
-    button.querySelector("small").textContent = tasks.length ? "条已完成任务" : "暂无完整测量";
+    button.querySelector("small").textContent = tasks.length ? "条已完成任务" : "暂无已完成任务";
     q(`#${page.metaId}`).textContent = tasks.length
-            ? `共 ${tasks.length} 条，按完成时间从新到旧排列` : "需完整执行上升和下降流程后才会出现在这里";
-    clearCurvePage(page, tasks.length ? "请选择一条已完成测量任务" : "该通道暂无完整测量数据");
+            ? `共 ${tasks.length} 条，按完成时间从新到旧排列` : "该通道暂无已完成自动测试";
+    const selectedTask = tasks.find(task => String(task.runId) === selectedRunId);
+    if (selectedTask) {
+        await loadCurveTask(selectedTask, page);
+    } else {
+        clearCurvePage(page, tasks.length ? "请选择一条已完成测量任务" : "该通道暂无完整测量数据");
+    }
 }
 
 function formatCurveTaskTime(value) {
@@ -802,7 +888,7 @@ function formatCurveTaskTime(value) {
 async function loadCurveTask(task, page) {
     currentCurveRun = task;
     q(`[data-chart-notice="${page.chartId}"]`).hidden = true;
-    await loadRunSamples(task.runId, page);
+    if (!await loadRunSamples(task.runId, page)) return;
     await loadSavedCurveFit(task.runId, page.chartId);
     q(`#${page.metaId}`).textContent = `${task.taskNo}｜完成于 ${formatCurveTaskTime(task.completedAt)}`;
 }
@@ -820,6 +906,7 @@ function showCurveLoadError(error, page) {
     const emptyRow = `<tr><td colspan="7">${escapeHtml(error.message)}</td></tr>`;
     q(page.bodySelector).innerHTML = emptyRow;
     q(`#${page.chartId}`).innerHTML = `<div class="curve-empty">${escapeHtml(error.message)}</div>`;
+    q(`[data-chart-editor="${page.chartId}"]`).hidden = true;
     q("#runStateLabel").textContent = error.message;
 }
 
@@ -830,18 +917,26 @@ function clearCurvePage(page, message) {
     if (page.exportButtonId) q(`#${page.exportButtonId}`).disabled = true;
     q(page.bodySelector).innerHTML = `<tr><td colspan="7">${escapeHtml(message)}</td></tr>`;
     q(`#${page.chartId}`).innerHTML = `<div class="curve-empty">${escapeHtml(message)}</div>`;
+    q(`[data-chart-editor="${page.chartId}"]`).hidden = true;
     const panel = q(`#${page.chartId}`).closest(".chart-panel");
     qa("[data-fit]", panel).forEach(value => { value.textContent = "--"; });
 }
 
 async function loadRunSamples(runId, page) {
     const response = await apiFetch(`/api/runs/${runId}/samples`);
+    if (response.status === 409) {
+        clearCurvePage(page, "该任务尚无完整流程采样，无法绘制曲线");
+        return false;
+    }
     if (!response.ok) throw new Error(await responseError(response, "读取采样数据失败"));
     const raw = await response.json();
     const lifting = raw.filter(item => item.stage === "LIFTING");
     const lowering = raw.filter(item => item.stage === "LOWERING");
     const size = Math.min(lifting.length, lowering.length);
-    if (size < 2) throw new Error("升降阶段有效采样点不足");
+    if (size < 2) {
+        clearCurvePage(page, "该任务有效升降采样不足，无法绘制曲线");
+        return false;
+    }
     samples = Array.from({ length: size }, (_, index) => [
         index + 1,
         Number(lifting[index].forceKn), Number(lifting[index].displacementMm),
@@ -852,6 +947,7 @@ async function loadRunSamples(runId, page) {
     renderSampleTable(page);
     if (page.exportButtonId) q(`#${page.exportButtonId}`).disabled = false;
     rebuildCurveChart(page.chartId);
+    return true;
 }
 
 function rebuildCurveChart(chartId) {
@@ -867,11 +963,15 @@ function svgElement(tag, attrs = {}) {
 }
 
 function createCurveChart(container) {
+    const editor = q(`[data-chart-editor="${container.id}"]`);
+    editor.hidden = true;
     if (samples.length < 2) {
         container.innerHTML = '<div class="curve-empty">请选择一条已完成测量任务</div>';
         return;
     }
     const canEditCurve = document.body.dataset.role === "ADMIN";
+    editor.hidden = !canEditCurve;
+    let selected = null;
     const width = 720;
     const height = 420;
     const plot = { left: 64, top: 20, width: 620, height: 330 };
@@ -885,7 +985,7 @@ function createCurveChart(container) {
     };
     const state = JSON.parse(JSON.stringify(defaults));
     const colors = { down: "#7b4d9d", up: "#118b8d", mean: "#172f45" };
-    const svg = svgElement("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": "顶升力与位移交互曲线" });
+    const svg = svgElement("svg", { viewBox: `0 0 ${width} ${height}`, role: "group", "aria-label": "顶升力与位移交互曲线" });
     container.append(svg);
 
     const xPixel = value => plot.left + value / maxX * plot.width;
@@ -941,10 +1041,22 @@ function createCurveChart(container) {
     ["down", "up"].forEach(kind => {
         state[kind].forEach((point, index) => {
             const endpointName = index === 0 ? "横轴端点" : "最高位移端点";
-            const handle = svgElement("circle", { r: 8, fill: "#fff", stroke: colors[kind], "stroke-width": "4", tabindex: canEditCurve ? "0" : "-1", role: "slider", "aria-disabled": String(!canEditCurve), "aria-label": `${kind === "up" ? "上升" : "下降"}拟合线${endpointName}` });
+            const handle = svgElement("circle", { r: 8, fill: "#fff", stroke: colors[kind], "stroke-width": "4", tabindex: canEditCurve ? "0" : "-1", role: "button", "aria-disabled": String(!canEditCurve), "aria-label": `${kind === "up" ? "上升" : "下降"}拟合线${endpointName}` });
+            handle.classList.add("curve-handle");
             handle.style.cursor = canEditCurve ? (index === 0 ? "ew-resize" : "move") : "not-allowed";
+            handle.addEventListener("focus", () => { if (canEditCurve) selectEndpoint(kind, index); });
+            handle.addEventListener("keydown", event => {
+                if (!canEditCurve || !["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+                event.preventDefault();
+                selectEndpoint(kind, index);
+                state[kind][index] = CurveMath.nudgeEndpoint(state[kind][index], index,
+                        event.key, maxY, event.shiftKey);
+                update();
+            });
             handle.addEventListener("pointerdown", event => {
                 if (!canEditCurve) return;
+                selectEndpoint(kind, index);
+                handle.focus();
                 handle.setPointerCapture(event.pointerId);
             });
             handle.addEventListener("pointermove", event => {
@@ -965,6 +1077,47 @@ function createCurveChart(container) {
         });
     });
 
+    function selectEndpoint(kind, index) {
+        selected = { kind, index };
+        renderEditor();
+    }
+
+    function renderEditor() {
+        handles.forEach(({ kind, index, handle }) => {
+            const active = selected?.kind === kind && selected.index === index;
+            handle.classList.toggle("selected", active);
+            handle.setAttribute("aria-pressed", String(active));
+        });
+        const forceInput = q("[data-endpoint-force]", editor);
+        const displacementInput = q("[data-endpoint-displacement]", editor);
+        q("[data-endpoint-name]", editor).textContent = selected
+                ? `${selected.kind === "up" ? "上升" : "下降"}拟合线 · ${selected.index === 0 ? "下端点" : "上端点"}`
+                : "请选择拟合线端点";
+        forceInput.disabled = !selected;
+        displacementInput.disabled = !selected || selected.index === 0;
+        q('button[type="submit"]', editor).disabled = !selected;
+        forceInput.value = selected ? state[selected.kind][selected.index][0].toFixed(2) : "";
+        displacementInput.value = selected ? state[selected.kind][selected.index][1].toFixed(2) : "";
+        const error = q("[data-endpoint-error]", editor);
+        error.hidden = true;
+        error.textContent = "";
+    }
+
+    editor.onsubmit = event => {
+        event.preventDefault();
+        if (!canEditCurve || !selected) return;
+        try {
+            state[selected.kind][selected.index] = CurveMath.parseEndpoint(
+                    q("[data-endpoint-force]", editor).value,
+                    q("[data-endpoint-displacement]", editor).value, selected.index, maxY);
+            update();
+        } catch (error) {
+            const notice = q("[data-endpoint-error]", editor);
+            notice.textContent = error.message;
+            notice.hidden = false;
+        }
+    };
+
     const meanPoints = () => CurveMath.meanPoints(state.down, state.up);
     const setLine = (line, points) => {
         const [[x1, y1], [x2, y2]] = points;
@@ -980,8 +1133,9 @@ function createCurveChart(container) {
         handles.forEach(({ kind, index, handle }) => {
             handle.setAttribute("cx", xPixel(state[kind][index][0]));
             handle.setAttribute("cy", yPixel(state[kind][index][1]));
-            handle.setAttribute("aria-valuetext", `${state[kind][index][0].toFixed(1)} kN, ${state[kind][index][1].toFixed(2)} mm`);
+            handle.setAttribute("aria-description", `${state[kind][index][0].toFixed(2)} kN, ${state[kind][index][1].toFixed(2)} mm`);
         });
+        renderEditor();
         const panel = container.closest(".chart-panel");
         q('[data-fit="down"]', panel).textContent = CurveMath.lineIntercept(state.down).toFixed(1);
         q('[data-fit="up"]', panel).textContent = CurveMath.lineIntercept(state.up).toFixed(1);
@@ -1119,6 +1273,8 @@ function renderRecords(rows) {
         <td>${escapeHtml(row.startedAt ? new Date(row.startedAt).toLocaleString("zh-CN", { hour12: false }) : "--")}</td>
         <td>${row.state === "COMPLETED"
             ? `<button data-record-run="${row.runId}" data-record-task="${row.taskId}">查看</button>`
+            : ""}${sessionContext.roles.includes("ADMIN")
+            ? ` <button class="danger-text" type="button" data-record-task-delete="${row.taskId}">删除</button>`
             : ""}</td>
     </tr>`).join("") || '<tr><td colspan="7">暂无测量记录</td></tr>';
     qa("[data-record-run]").forEach(button => button.addEventListener("click", async () => {
@@ -1138,6 +1294,25 @@ function renderRecords(rows) {
             await loadCurveTask(row, page);
         } catch (error) {
             q("#recordCount").textContent = error.message;
+        }
+    }));
+    qa("[data-record-task-delete]").forEach(button => button.addEventListener("click", async () => {
+        const row = recordRows.find(item => item.taskId === Number(button.dataset.recordTaskDelete));
+        if (!row || !window.confirm(`确认删除测量任务 ${row.taskNo}？任务、结果和样本将从业务页面移除。`)) return;
+        button.disabled = true;
+        try {
+            const response = await apiFetch(`/api/records/${row.taskId}`, {
+                method: "DELETE",
+                headers: { [sessionContext.csrfHeaderName]: sessionContext.csrfToken }
+            });
+            if (!response.ok) throw new Error(await responseError(response, "删除测量任务失败"));
+            await loadRecords(recordPage);
+            q("#recordActionNotice").textContent = `任务 ${row.taskNo} 已删除。`;
+        } catch (error) {
+            q("#recordActionNotice").textContent = error.message;
+        } finally {
+            q("#recordActionNotice").hidden = false;
+            button.disabled = false;
         }
     }));
 }
@@ -1161,31 +1336,45 @@ async function loadAlarms() {
     q("#alarmPageInfo").textContent = `第 ${result.page} / ${result.totalPages} 页`;
     q("#alarmPreviousPage").disabled = result.page <= 1;
     q("#alarmNextPage").disabled = result.page >= result.totalPages;
+    const canHandle = document.body.dataset.role === "ADMIN";
     q("#alarmTableBody").innerHTML = result.events.map(alarm => {
-        const action = { ACTIVE: "acknowledge", ACKNOWLEDGED: "recover", RECOVERED: "close" }[alarm.status];
-        const label = { acknowledge: "确认", recover: "标记恢复", close: "关闭" }[action];
+        const actions = { ACTIVE: ["acknowledge", "close"], ACKNOWLEDGED: ["close"], RECOVERED: ["close"] }[alarm.status] || [];
+        const labels = { acknowledge: "标记", close: "关闭" };
+        const resetRequired = alarm.deduplicationKey && !["PLC_COMMUNICATION", "PLC_DATA_PROCESSING"]
+                .includes(alarm.alarmCode);
+        const buttons = canHandle ? actions.map(action =>
+            `<button data-alarm-id="${alarm.id}" data-alarm-action="${action}"${action === "close" && resetRequired
+                    ? ' data-alarm-reset-required="true"' : ""}>${labels[action]}</button>`).join("") : "";
         return `<tr><td><span class="alarm-level ${alarm.alarmLevel === "CRITICAL" ? "high" : "medium"}">${escapeHtml(alarm.alarmLevel)}</span></td>
             <td>${escapeHtml(new Date(alarm.occurredAt).toLocaleString("zh-CN", { hour12: false }))}</td>
             <td>${escapeHtml(alarm.alarmCode)}</td><td>${escapeHtml(alarm.sourceName)}</td><td>${escapeHtml(alarm.message)}</td>
-            <td>${escapeHtml(alarm.status)}</td><td>${action ? `<button data-alarm-id="${alarm.id}" data-alarm-action="${action}">${label}</button>` : "已结束"}</td></tr>`;
+            <td>${escapeHtml(alarm.status)}</td><td class="alarm-row-actions">${buttons || (alarm.status === "CLOSED" ? "已结束" : "—")}</td></tr>`;
     }).join("") || '<tr><td colspan="7">当前条件下暂无报警</td></tr>';
-    const canHandle = document.body.dataset.role === "ADMIN";
     qa("[data-alarm-action]").forEach(button => {
-        button.disabled = !canHandle;
-        button.title = canHandle ? "" : "仅管理员可处理报警";
-        button.addEventListener("click", () => handleAlarm(button.dataset.alarmId, button.dataset.alarmAction)
+        button.addEventListener("click", () => handleAlarm(button.dataset.alarmId, button.dataset.alarmAction, button)
                 .catch(showAlarmError));
     });
+    qa("[data-alarm-reset-required]").forEach(button => button.disabled = true);
+    renderControlState();
 }
 
-async function handleAlarm(id, action) {
-    const response = await apiFetch(`/api/alarms/${id}/${action}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", [sessionContext.csrfHeaderName]: sessionContext.csrfToken },
-        body: JSON.stringify({ remark: "Web 界面处理" })
-    });
-    if (!response.ok) throw new Error(await responseError(response, "报警状态更新失败"));
-    await loadAlarms();
+async function handleAlarm(id, action, button) {
+    const rowButtons = button.closest("tr").querySelectorAll("[data-alarm-action]");
+    rowButtons.forEach(item => item.disabled = true);
+    try {
+        const response = await apiFetch(`/api/alarms/${id}/${action}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", [sessionContext.csrfHeaderName]: sessionContext.csrfToken },
+            body: JSON.stringify({ remark: "Web 界面处理" })
+        });
+        if (!response.ok) throw new Error(await responseError(response, "报警处理失败"));
+        await loadAlarms();
+    } catch (error) {
+        await loadAlarms().catch(() => {});
+        throw error;
+    } finally {
+        rowButtons.forEach(item => item.disabled = false);
+    }
 }
 
 function updateAlarmCounts(activeCount, processingCount, closedCount) {
@@ -1414,6 +1603,67 @@ async function changeOwnPassword(event) {
     }
 }
 
+const operationResultLabels = { PENDING: "待执行", DISPATCHING: "执行中", SUCCESS: "成功",
+    REJECTED: "未下发", FAILED: "下发失败", UNCONFIRMED: "未确认" };
+const operationSourceLabels = { PLC: "PLC", SIMULATOR: "模拟器", PLATFORM: "平台", LEGACY: "历史" };
+
+async function loadOperationLogs() {
+    const params = new URLSearchParams({ page: String(operationLogPage), size: "20" });
+    for (const [key, id] of Object.entries({ module: "operationLogModule", result: "operationLogResult",
+        source: "operationLogSource", operator: "operationLogOperator", start: "operationLogStart", end: "operationLogEnd" })) {
+        const value = q(`#${id}`).value.trim();
+        if (value) params.set(key, value);
+    }
+    const response = await apiFetch(`/api/operation-logs?${params}`);
+    if (!response.ok) throw new Error(await responseError(response, "读取操作日志失败"));
+    const data = await response.json();
+    operationLogPage = data.page;
+    operationLogTotalPages = data.totalPages;
+    q("#operationLogCount").textContent = `${data.total} 条`;
+    q("#operationLogPageInfo").textContent = `第 ${data.page} / ${data.totalPages} 页`;
+    q("#operationLogPreviousPage").disabled = data.page <= 1;
+    q("#operationLogNextPage").disabled = data.page >= data.totalPages;
+    const notice = q("#operationAuditNotice");
+    notice.hidden = !data.auditFault;
+    if (data.auditFault) notice.textContent = "停止命令审计曾写入失败，正在补偿或需要现场核查。";
+    q("#operationLogBody").innerHTML = data.entries.map(entry => `<tr>
+        <td>${escapeHtml(new Date(entry.operatedAt).toLocaleString("zh-CN", { hour12: false }))}</td>
+        <td>${escapeHtml(entry.operator || "系统")}</td><td>${escapeHtml(entry.module)}</td>
+        <td>${escapeHtml(entry.operation)}</td><td>${escapeHtml(entry.pointCode || "—")}</td>
+        <td>${escapeHtml(operationSourceLabels[entry.deviceSource] || "历史未标注")}</td>
+        <td>${escapeHtml(operationResultLabels[entry.result] || entry.result)}</td>
+        <td><button type="button" data-operation-log-id="${entry.id}">详情</button></td></tr>`).join("")
+        || '<tr><td colspan="8">当前条件下暂无操作日志</td></tr>';
+    qa("[data-operation-log-id]").forEach(button => button.addEventListener("click", () =>
+        showOperationLogDetail(button.dataset.operationLogId).catch(showOperationLogError)));
+}
+
+async function showOperationLogDetail(id) {
+    const response = await apiFetch(`/api/operation-logs/${id}`);
+    if (!response.ok) throw new Error(await responseError(response, "读取操作详情失败"));
+    const entry = await response.json();
+    const detail = entry.detail || {};
+    const steps = Array.isArray(detail.steps) ? detail.steps : [];
+    q("#operationLogDetail").innerHTML = `<div class="operation-log-details">
+        <div><span>操作人</span><br>${escapeHtml(entry.operator || "系统")}</div>
+        <div><span>结果</span><br>${escapeHtml(operationResultLabels[entry.result] || entry.result)}</div>
+        <div><span>请求编号</span><br>${escapeHtml(detail.requestId || entry.eventKey || "—")}</div>
+        <div><span>业务关联</span><br>${escapeHtml(entry.businessId ?? "—")}</div>
+        <div><span>模块与操作</span><br>${escapeHtml(`${entry.module} / ${entry.operation}`)}</div>
+        <div><span>来源与通道</span><br>${escapeHtml(`${operationSourceLabels[entry.deviceSource] || "历史未标注"} / ${entry.pointCode || "—"}`)}</div>
+    </div><p>${escapeHtml(detail.reason || "")}</p><h3>执行步骤</h3>
+    ${steps.map(step => `<div class="operation-log-step"><strong>${escapeHtml(step.kind || "步骤")} · ${escapeHtml(step.status || "")}</strong>
+        <small>${escapeHtml(step.at || "")}</small>${escapeHtml(JSON.stringify(step.values ?? step.reason ?? ""))}</div>`).join("")
+        || `<div class="operation-log-step">${escapeHtml(JSON.stringify(detail))}</div>`}`;
+    q("#operationLogDialog").showModal();
+}
+
+function showOperationLogError(error) {
+    const notice = q("#operationAuditNotice");
+    notice.hidden = false;
+    notice.textContent = error.message;
+}
+
 function setupNavigation() {
     qa(".module-nav button").forEach(button => {
         button.addEventListener("click", () => {
@@ -1422,6 +1672,7 @@ function setupNavigation() {
             qa(".page").forEach(page => page.classList.toggle("active", page.dataset.page === button.dataset.view));
             if (button.dataset.view === "records") loadRecords().catch(() => {});
             if (button.dataset.view === "alarms") loadAlarms().catch(() => {});
+            if (button.dataset.view === "operation-logs") loadOperationLogs().catch(showOperationLogError);
             if (button.dataset.view === "users") loadUsers().catch(showUserError);
             if (button.dataset.view === "values") q("#valueChannelStrip button.active")?.click();
             if (button.dataset.view === "shaft-curves") q("#shaftCurveTabs .curve-tab.active")?.click();
@@ -1486,11 +1737,6 @@ function setupAuthenticatedActions() {
     q("#manualAscendButton").addEventListener("click", () => sendControlCommand("MANUAL_ASCEND", {
         targetDisplacementMm: null
     }).catch(showControlError));
-    q("#targetDisplacementInput").addEventListener("input", () => {
-        manualTargetDirty = true;
-        renderControlState();
-    });
-    q("#saveManualTargetButton").addEventListener("click", () => saveManualTarget().catch(showControlError));
     q("#manualDescendButton").addEventListener("click", () => sendControlCommand("MANUAL_DESCEND")
             .catch(showControlError));
     q("#manualQuickReleaseButton").addEventListener("click", () => sendControlCommand("MANUAL_QUICK_RELEASE")
@@ -1519,8 +1765,6 @@ function setupAuthenticatedActions() {
             .catch(showValueResultError));
     q("#saveResultButton").addEventListener("click", () => saveCurrentValueResult()
             .catch(showValueResultError));
-    q("#deleteResultButton").addEventListener("click", () => deleteCurrentValueResult()
-            .catch(showValueResultError));
     q("#saveAdjustmentCoefficientButton").addEventListener("click", () => saveAdjustmentCoefficient()
             .catch(showValueResultError));
     q("#exportRecordsButton").addEventListener("click", () => { location.href = "/api/records/export"; });
@@ -1533,6 +1777,25 @@ function setupAuthenticatedActions() {
         recordSearchTimer = setTimeout(() => loadRecords(1).catch(showRecordError), 250);
     });
     q("#refreshAlarmsButton").addEventListener("click", () => loadAlarms().catch(showAlarmError));
+    q("#refreshOperationLogsButton").addEventListener("click", () => loadOperationLogs().catch(showOperationLogError));
+    q("#queryOperationLogsButton").addEventListener("click", () => {
+        operationLogPage = 1;
+        loadOperationLogs().catch(showOperationLogError);
+    });
+    q("#resetOperationLogsButton").addEventListener("click", () => {
+        for (const id of ["operationLogStart", "operationLogEnd", "operationLogOperator",
+            "operationLogModule", "operationLogResult", "operationLogSource"]) q(`#${id}`).value = "";
+        operationLogPage = 1;
+        loadOperationLogs().catch(showOperationLogError);
+    });
+    q("#operationLogPreviousPage").addEventListener("click", () => {
+        operationLogPage = Math.max(1, operationLogPage - 1);
+        loadOperationLogs().catch(showOperationLogError);
+    });
+    q("#operationLogNextPage").addEventListener("click", () => {
+        operationLogPage = Math.min(operationLogTotalPages, operationLogPage + 1);
+        loadOperationLogs().catch(showOperationLogError);
+    });
     qa("[data-alarm-group]").forEach(button => button.addEventListener("click", () =>
         selectAlarmGroup(button.dataset.alarmGroup).catch(showAlarmError)));
     q("#queryAlarmsButton").addEventListener("click", () => {

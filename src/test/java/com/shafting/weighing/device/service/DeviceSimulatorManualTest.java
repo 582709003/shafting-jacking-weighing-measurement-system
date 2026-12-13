@@ -48,8 +48,9 @@ class DeviceSimulatorManualTest {
 
         SimulatorProperties properties = new SimulatorProperties();
         properties.setManualEnabled(false);
+        RealtimeStateStore stateStore = mock(RealtimeStateStore.class);
         DeviceSimulator simulator = new DeviceSimulator(
-                mock(RealtimeStateStore.class), publisher, sampleMapper, testRunMapper,
+                stateStore, publisher, sampleMapper, testRunMapper,
                 taskMapper, properties, stateService, gateway);
         simulator.startManualAction("TAIL_SHAFT", ControlDto.ChannelAction.ASCENDING,
                 new BigDecimal("0.04"));
@@ -76,6 +77,7 @@ class DeviceSimulatorManualTest {
         assertThat(realtime.forceKn()).isEqualByComparingTo("12.3");
         assertThat(realtime.motorRpm()).isEqualTo(800);
         assertThat(snapshots.getAllValues().get(1).state()).isEqualTo("STOPPED");
+        verify(stateStore, org.mockito.Mockito.times(2)).savePoint(any(RealtimeSnapshot.class));
     }
 
     @Test
