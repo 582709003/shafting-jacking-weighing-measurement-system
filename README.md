@@ -55,6 +55,8 @@ $env:MYSQL_USERNAME = "root"
 $env:MYSQL_PASSWORD = "你的数据库密码"
 $env:ADMIN_INITIAL_PASSWORD = "首次管理员密码"
 mvn spring-boot:run
+
+应用日志同时输出到控制台和启动目录下的 `logs/application.log`；按日期和 20 MB 分卷，保留 14 天且总量不超过 1 GB。设置 `APP_LOG_DIR` 可更改日志目录；排查 PLC 高频读写时可临时设置 `PLC_LOG_LEVEL=DEBUG`，默认是 INFO。
 ```
 
 浏览器访问：

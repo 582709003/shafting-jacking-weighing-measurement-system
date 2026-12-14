@@ -1,5 +1,16 @@
 # 开发进度
 
+## 2026-12-14：本地应用日志文件
+
+- 新增 `src/main/resources/logback-spring.xml`，本地 Maven 或 JAR 启动时同时输出控制台与 `logs/application.log`；支持 `APP_LOG_DIR` 和 `PLC_LOG_LEVEL`，按日期和大小轮转。`logs/` 加入 Git 忽略，保留工作区已有日志文件。
+- 清理 `target/classes` 中一份不在源码内、引用缺失类的旧 Logback 构建产物；不改动业务代码。
+- 定向 Maven 测试通过，Spring 测试上下文已实际生成 `logs/application.log`；XML 解析及 `git diff --check` 通过。
+
+## 2026-12-14：S7 通讯运行日志
+
+- `S7PlcClient` 补充建连成功、脉冲写入、点位拒绝和反馈超时日志；批量读写成功仅在 DEBUG 记录点位，不输出高频读数或写入值。通信异常原有 ERROR 日志保留，控制及审计逻辑不变。
+- `DeviceCommandGatewayPlcTest` 与 `git diff --check` 通过；真实 PLC 建连和现场日志仍需联调确认。
+
 ## 2026-12-09：拟合线端点精确调整
 
 - 两张曲线页保留拖动，新增四端点选中高亮、方向键微调和坐标输入；下端点位移固定 0 mm，所有调整仍通过原“保存调整结果”接口提交。

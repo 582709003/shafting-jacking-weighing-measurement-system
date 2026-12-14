@@ -3,6 +3,8 @@ package com.shafting.weighing.control.controller;
 import com.shafting.weighing.control.dto.ControlDto;
 import com.shafting.weighing.control.service.ControlCommandService;
 
+import com.shafting.weighing.device.config.PlcProperties;
+import com.shafting.weighing.device.service.S7PlcClient;
 import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -48,5 +50,25 @@ public class ControlController {
     public ControlDto.ControlStateResponse command(@Valid @RequestBody ControlDto.CommandRequest request,
                                                     Authentication authentication) {
         return commandService.execute(request, authentication.getName());
+    }
+
+
+
+    @GetMapping("/test")
+    public String test() {
+        PlcProperties properties = new PlcProperties();
+        properties.setMode(PlcProperties.Mode.PLC);
+        properties.setHost(System.getProperty("plc.host", "192.168.0.1"));
+        properties.setRack(Integer.getInteger("plc.rack", 0));
+        properties.setSlot(Integer.getInteger("plc.slot", 1));
+        properties.setPulseMs(200);
+
+        S7PlcClient client = new S7PlcClient(properties);
+        try {
+            client.pulse("%DB100.DBX2.0:BOOL");
+            return "success";
+        } finally {
+            client.close();
+        }
     }
 }

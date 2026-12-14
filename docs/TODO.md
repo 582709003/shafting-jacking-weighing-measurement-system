@@ -44,6 +44,8 @@
 
 ## P2（依赖外部信息）
 
+- 真实 PLC 联调时检查 `logs/application.log` 内 `S7PlcClient` 建连、脉冲、点位失败与反馈超时日志的现场可读性；需要排查高频读写时再临时开启 `PLC_LOG_LEVEL=DEBUG`。
+
 - PLC 工程师实现并回填 14 个 `OperationPermission` BOOL 点，提供禁止原因编码及地址；联调真实控制按钮、故障复位和 PLC 收到命令时的二次校验。
 - PLC 工程师验收 STOP 指令幂等性：普通命令等待应答时先行停止、随后确认停止，两个脉冲不得触发其他动作。
 

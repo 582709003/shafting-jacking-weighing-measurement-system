@@ -66,8 +66,10 @@ public class S7PlcClient {
                 writeInternal(Map.of(VALUE_ALIAS, new TagValue(address, false)));
             }
             OperationAuditService.step("PULSE", address, "CONFIRMED_WRITE", null);
+            LOGGER.info("PLC 按钮脉冲已完成，点位：{}", address);
         } catch (RuntimeException exception) {
             OperationAuditService.step("PULSE", address, "FAILED", exception.getMessage());
+            LOGGER.warn("PLC 按钮脉冲失败，点位：{}，原因：{}", address, exception.getMessage());
             throw exception;
         } finally {
             ioLock.unlock();
@@ -85,6 +87,7 @@ public class S7PlcClient {
             sleepPollingInterval();
         }
         OperationAuditService.step("FEEDBACK", address, "TIMEOUT", "状态确认超时");
+        LOGGER.warn("PLC 状态确认超时，点位：{}，期望值：{}", address, expectedValue);
         throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT,
                 "PLC 状态确认超时，期望值：" + expectedValue);
     }
@@ -101,6 +104,7 @@ public class S7PlcClient {
             sleepPollingInterval();
         }
         OperationAuditService.step("FEEDBACK", address, "TIMEOUT", "位移清零确认超时");
+        LOGGER.warn("PLC 位移确认超时，点位：{}，期望值：{}，容差：{}", address, expectedValue, tolerance);
         throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "PLC 位移清零确认超时");
     }
 
@@ -149,9 +153,11 @@ public class S7PlcClient {
                 values.put(alias, value);
             }
             OperationAuditService.step("READBACK", values, "CONFIRMED", null);
+            LOGGER.debug("PLC 读取完成，点位：{}", addresses);
             return values;
         } catch (ResponseStatusException exception) {
             OperationAuditService.step("READBACK", addresses, "FAILED", exception.getReason());
+            LOGGER.warn("PLC 点位读取失败，点位：{}，原因：{}", addresses, exception.getReason());
             throw exception;
         } catch (Exception exception) {
             OperationAuditService.step("READBACK", addresses, "FAILED", "PLC 读取失败");
@@ -179,8 +185,10 @@ public class S7PlcClient {
             }
             writeInternal(aliases);
             OperationAuditService.step("WRITE", values.keySet(), "CONFIRMED_WRITE", null);
+            LOGGER.debug("PLC 写入完成，点位：{}", values.keySet());
         } catch (RuntimeException exception) {
             OperationAuditService.step("WRITE", values.keySet(), "FAILED", exception.getMessage());
+            LOGGER.warn("PLC 点位写入失败，点位：{}，原因：{}", values.keySet(), exception.getMessage());
             throw exception;
         } finally {
             ioLock.unlock();
@@ -209,7 +217,9 @@ public class S7PlcClient {
     private PlcConnection connection() throws Exception {
         if (connection == null || !connection.isConnected()) {
             invalidateConnection();
+            LOGGER.info("正在连接 PLC，地址：{}，机架：{}，槽位：{}", properties.getHost(), properties.getRack(), properties.getSlot());
             connection = driverManager.getConnection(connectionString());
+            LOGGER.info("PLC 连接已建立，地址：{}", properties.getHost());
         }
         return connection;
     }

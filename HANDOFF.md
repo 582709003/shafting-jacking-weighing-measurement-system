@@ -1,5 +1,16 @@
 # 轴系顶升称重测量系统——上下文迁移交接
 
+## 2026-12-14 本地日志配置
+
+- `src/main/resources/logback-spring.xml` 使 Maven/JAR 启动时同时写控制台和启动目录的 `logs/application.log`；`APP_LOG_DIR` 可指定目录，`PLC_LOG_LEVEL` 可临时开启 S7 客户端 DEBUG。按日期及 20 MB 轮转，保留 14 天、总量上限 1 GB。
+- `.gitignore` 忽略 `logs/`，未删除工作区已有日志。曾在 `target/classes/logback.xml` 发现不在源码中的旧配置和缺失的 `CustomAppender`，已仅删除该构建产物，后续构建以新配置为准。
+- 定向 Maven 测试通过，Spring 测试上下文已实际写入 `logs/application.log`；XML 解析与差异检查通过。
+
+## 2026-12-14 S7 通讯运行日志
+
+- `device/service/S7PlcClient.java` 增加建连、脉冲、读写失败和反馈超时日志；高频读取及批量写入成功仅记 DEBUG 点位，未记录原始数值。原有通信异常 ERROR 日志和审计步骤未改。
+- 定向网关测试及差异检查通过；实机日志可读性待 PLC 联调复验，见 `docs/TODO.md`。
+
 ## 2026-12-09 拟合线端点精确调整
 
 - `static/prototype/app.js` 的共用曲线图表保留拖动并增加选中、键盘和坐标编辑；两张曲线页面共用。`curve-math.js` 校验 0～200 kN、上端点 0.01 mm 至纵轴上限、下端点 0 mm，按两位小数处理；左右键 0.1 kN、上下键 0.01 mm，Shift 为 10 倍。
