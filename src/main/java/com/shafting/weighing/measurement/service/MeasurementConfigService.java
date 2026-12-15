@@ -122,7 +122,7 @@ public class MeasurementConfigService {
 
     /**
      * 新增或更新一个通道的数据库参数，并递增方案版本、记录当前通道的审计快照。
-     * 保存时不操作 PLC；自动测量动作开始前才读取 PLC 控制所需参数并下发。
+     * 保存时不操作 PLC，各动作启动时读取本通道已保存的参数。
      *
      * @param configId 参数方案主键
      * @param pointCode 页面当前 Tab 的测量点编码
@@ -139,7 +139,6 @@ public class MeasurementConfigService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "路径通道与请求通道不一致");
         }
         MeasurementPoint point = requireEnabledPoint(pointCode);
-        // 设置页只保存业务参数；自动测量开始前再写入并回读 PLC 控制所需参数。
         TestConfigPoint configPoint = testConfigPointMapper.selectOne(
                 Wrappers.<TestConfigPoint>lambdaQuery()
                         .eq(TestConfigPoint::getConfigId, configId)
@@ -204,6 +203,7 @@ public class MeasurementConfigService {
         target.setJackingCoefficient(request.jackingCoefficient());
         target.setMaxDisplacement(request.maxDisplacement());
         target.setMotorRpm(request.motorRpm());
+        target.setQuickMotorRpm(request.quickMotorRpm().intValueExact());
         target.setPressureIntervalMpa(request.pressureIntervalMpa());
         target.setHoldSeconds(request.holdSeconds());
     }
@@ -215,7 +215,7 @@ public class MeasurementConfigService {
         return new ConfigDto.PointConfigResponse(point.getPointCode(), point.getPointName(),
                 configPoint.getStandardForce(), configPoint.getTotalValue(),
                 configPoint.getManualTargetDisplacement(), configPoint.getJackingCoefficient(),
-                configPoint.getMaxDisplacement(), configPoint.getMotorRpm(),
+                configPoint.getMaxDisplacement(), configPoint.getMotorRpm(), configPoint.getQuickMotorRpm(),
                 configPoint.getPressureIntervalMpa(), configPoint.getHoldSeconds());
     }
 

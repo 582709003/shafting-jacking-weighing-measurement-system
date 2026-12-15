@@ -12,6 +12,7 @@ import jakarta.validation.constraints.Positive;
 import java.math.BigDecimal;
 import java.util.List;
 
+/** 轴系设置页的通道参数及方案请求、响应。 */
 public final class ConfigDto {
 
     private ConfigDto() {
@@ -47,8 +48,10 @@ public final class ConfigDto {
             BigDecimal jackingCoefficient,
             /** 自动测试目标位移兼安全上限，单位 mm。 */
             BigDecimal maxDisplacement,
-            /** 模拟或设备运行转速，单位 r/min。 */
+            /** 普通上升、下降和自动测试的转速，单位 r/min。 */
             Integer motorRpm,
+            /** 本通道手动快顶和快泄共用转速，单位 r/min，整数，空表示尚未配置。 */
+            Integer quickMotorRpm,
             /** 自动顶升压力间隔，单位 MPa，只允许 1～32767 的正整数。 */
             BigDecimal pressureIntervalMpa,
             /** 到达目标后的保持时间，单位秒。 */
@@ -81,8 +84,12 @@ public final class ConfigDto {
             @NotNull(message = "顶升系数必须大于0") @DecimalMin(value = "0", inclusive = false) BigDecimal jackingCoefficient,
             /** 自动测试目标位移兼安全上限，单位 mm，必须大于 0。 */
             @NotNull(message = "自动目标位移必须大于0") @DecimalMin(value = "0", inclusive = false) BigDecimal maxDisplacement,
-            /** 转速，单位 r/min，必须为正整数。 */
+            /** 普通上升、下降和自动测试的转速，单位 r/min，必须为正整数。 */
             @NotNull(message = "顶升速度必须大于0且是整数") @Positive Integer motorRpm,
+            /** 手动快顶和快泄转速，单位 r/min，先按十进制校验，避免小数被截断。 */
+            @NotNull(message = "请配置快顶快泄速度") @Positive(message = "快顶快泄速度必须大于0")
+            @Digits(integer = 10, fraction = 0, message = "快顶快泄速度必须是整数")
+            @DecimalMax(value = "2147483647", message = "快顶快泄速度超出整数范围") BigDecimal quickMotorRpm,
             /** 自动顶升压力间隔，单位 MPa，只允许 1～32767 的正整数。 */
             @NotNull(message = "压力间隔必须大于0且是整数")
             @DecimalMin(value = "1", message = "压力间隔必须大于0且是整数")

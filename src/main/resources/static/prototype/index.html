@@ -107,6 +107,7 @@
                             <div class="manual-actions">
                                 <button class="state-button action-button is-off" id="manualAscendButton"><span>↑</span><b>上升</b></button>
                                 <button class="state-button action-button is-off" id="manualDescendButton"><span>↓</span><b>下降</b></button>
+                                <button class="state-button action-button is-off" id="manualQuickAscendButton"><span>⇈</span><b>快顶</b></button>
                                 <button class="state-button action-button is-off" id="manualQuickReleaseButton"><span>⇊</span><b>快泄</b></button>
                             </div>
                             <div class="lifecycle-actions">
@@ -129,14 +130,6 @@
                             </div>
                         </section>
                     </div>
-                    <section class="global-operation">
-                        <div><span class="global-operation-tag">全局操作</span><strong>全部通道自动快泄</strong><p>作用于全部通道，与当前选中的通道无关；需先启动自动控制。</p></div>
-                        <button class="state-button action-button is-off" id="autoQuickReleaseButton"><span>⇊</span><b>全部通道自动快泄</b></button>
-                        <div class="global-operation-controls">
-                            <button class="state-button action-button is-off" id="globalQuickReleasePauseButton"><span>Ⅱ</span><b>暂停全部快泄</b></button>
-                            <button class="state-button stop-button is-off" id="globalQuickReleaseStopButton"><span>■</span><b>停止全部快泄</b></button>
-                        </div>
-                    </section>
                 </section>
 
                 <section class="panel sequence-panel">
@@ -320,13 +313,6 @@
         <p class="dialog-message" id="resetUserPasswordMessage" role="status"></p>
         <div class="dialog-actions"><button class="secondary" type="button" data-dialog-close>取消</button><button class="primary" type="submit">确认重置</button></div>
     </form>
-</dialog>
-<dialog class="user-dialog" id="autoQuickReleaseDialog" aria-labelledby="autoQuickReleaseDialogTitle">
-    <div class="dialog-content">
-        <div class="dialog-head"><div><p>全局操作确认</p><h2 id="autoQuickReleaseDialogTitle">全部通道自动快泄</h2></div><button type="button" data-dialog-close aria-label="关闭自动快泄确认对话框">×</button></div>
-        <p class="global-operation-warning">确认后将请求对全部通道执行自动快泄，与当前选中的通道无关。请先确认现场安全。</p>
-        <div class="dialog-actions"><button class="secondary" type="button" data-dialog-close>取消</button><button class="primary" type="button" id="confirmAutoQuickReleaseButton">确认全部通道快泄</button></div>
-    </div>
 </dialog>
 <dialog class="user-dialog" id="changePasswordDialog" aria-labelledby="changePasswordDialogTitle">
     <form id="changePasswordForm">

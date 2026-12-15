@@ -19,9 +19,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Component
@@ -36,7 +34,6 @@ public class DeviceSimulator {
     private final Map<Long, AutomaticProcessSession> sessions = new ConcurrentHashMap<>();
     private final Map<String, ManualSession> manualSessions = new ConcurrentHashMap<>();
     private final Map<String, ManualSensorState> manualSensorStates = new ConcurrentHashMap<>();
-    private final Set<String> automaticQuickReleasePoints = ConcurrentHashMap.newKeySet();
     private final RealtimeStateStore realtimeStateStore;
     private final RealtimePublisher realtimePublisher;
     private final MeasurementSampleMapper sampleMapper;
@@ -109,16 +106,18 @@ public class DeviceSimulator {
     }
 
     /**
-     * 启动手动设备动作。
+     * 在模拟器中启动当前通道手动动作，不创建任务或保存采样。
      *
-     * <p>手动操作不创建任务、不保存采样。存在真实设备读数时优先使用真实值；设备网关
-     * 暂未返回读数时，可使用手动模拟值联调页面，并按位移判断是否达到已保存目标。</p>
+     * @param pointCode 测量点编码
+     * @param action 上升、下降、快顶或快泄
+     * @param targetDisplacementMm 本次上升或快顶的目标位移（mm），下降或快泄时为空
+     * @param motorRpm 动作开始时按通道配置选定的转速（r/min）
      */
     public void startManualAction(String pointCode, ControlDto.ChannelAction action,
-                                  BigDecimal targetDisplacementMm) {
+                                  BigDecimal targetDisplacementMm, int motorRpm) {
         ManualSensorState sensor = manualSensorStates.computeIfAbsent(pointCode,
                 ignored -> new ManualSensorState());
-        ManualSession session = new ManualSession(pointCode, action, targetDisplacementMm,
+        ManualSession session = new ManualSession(pointCode, action, targetDisplacementMm, motorRpm,
                 sensor.displacementMm, sensor.forceKn, System.currentTimeMillis());
         manualSessions.put(pointCode, session);
         dispatchManual(session);
@@ -140,51 +139,6 @@ public class DeviceSimulator {
         sensor.displacementMm = zero;
         publishManual(new RealtimeSnapshot(null, null, pointCode, "IDLE", "PRECHECK",
                 zero, 0, sensor.forceKn, Instant.now()));
-    }
-
-    /** 启动六通道自动快泄模拟；复用通道实时流，不创建任务、运行或采样记录。 */
-    public void startAutoQuickRelease(List<String> pointCodes) {
-        pointCodes.forEach(pointCode -> {
-            automaticQuickReleasePoints.add(pointCode);
-            startManualAction(pointCode, ControlDto.ChannelAction.MANUAL_QUICK_RELEASE, null);
-        });
-    }
-
-    /** 暂停仍在快泄的通道，并保留各通道当前模拟值。 */
-    public void pauseAutoQuickRelease() {
-        automaticQuickReleasePoints.forEach(pointCode -> {
-            ManualSession session = manualSessions.get(pointCode);
-            if (session != null) {
-                synchronized (session) {
-                    session.pause(System.currentTimeMillis());
-                    deviceCommandGateway.sendPause(pointCode);
-                }
-            }
-        });
-    }
-
-    /** 从暂停位置恢复六通道自动快泄。 */
-    public void resumeAutoQuickRelease() {
-        automaticQuickReleasePoints.forEach(pointCode -> {
-            ManualSession session = manualSessions.get(pointCode);
-            if (session != null) {
-                synchronized (session) {
-                    session.resume(System.currentTimeMillis());
-                    dispatchManual(session);
-                }
-            }
-        });
-    }
-
-    /** 停止全部自动快泄会话，保留停止时的模拟传感器值。 */
-    public void stopAutoQuickRelease() {
-        List.copyOf(automaticQuickReleasePoints).forEach(pointCode -> {
-            ManualSession session = manualSessions.remove(pointCode);
-            if (session != null) {
-                deviceCommandGateway.sendStop(pointCode);
-            }
-            automaticQuickReleasePoints.remove(pointCode);
-        });
     }
 
     /** 暂停当前通道的手动动作，并保留原动作供继续操作。 */
@@ -213,11 +167,10 @@ public class DeviceSimulator {
         }
     }
 
-    /** 报警联锁时停止全部无运行记录的设备动作，包括手动动作和自动快泄。 */
+    /** 报警联锁时停止全部手动动作。 */
     public void stopAllManual() {
         manualSessions.keySet().forEach(deviceCommandGateway::sendStop);
         manualSessions.clear();
-        automaticQuickReleasePoints.clear();
     }
 
     /**
@@ -254,7 +207,7 @@ public class DeviceSimulator {
         manualSessions.forEach(this::tickManual);
     }
 
-    /** 读取手动动作实时值；只有上升达到保存目标时由后台自动停止。 */
+    /** 模拟上升和快顶的到位停止。真实设备由 PLC 自行停机并反馈状态。 */
     private void tickManual(String pointCode, ManualSession session) {
         synchronized (session) {
             SensorReading reading = deviceCommandGateway.readSensorValues(pointCode);
@@ -266,19 +219,17 @@ public class DeviceSimulator {
             }
             rememberSensorState(pointCode, reading.displacementMm(), reading.forceKn());
             boolean targetReached = !session.paused
-                    && session.action == ControlDto.ChannelAction.ASCENDING
+                    && session.action.isAscent()
                     && reading.displacementMm().compareTo(session.targetDisplacementMm) >= 0;
             boolean returnedToZero = !session.paused
-                    && session.action != ControlDto.ChannelAction.ASCENDING
+                    && !session.action.isAscent()
                     && reading.forceKn().signum() <= 0;
             if (targetReached || returnedToZero) {
                 // 先停止设备，再更新页面状态，避免界面显示停止但设备仍继续顶升。
                 deviceCommandGateway.sendStop(pointCode);
                 manualSessions.remove(pointCode, session);
                 publishManual(manualSnapshot(session, reading, "STOPPED"));
-                if (!automaticQuickReleasePoints.remove(pointCode)) {
-                    controlStateService.finishAction(pointCode, null);
-                }
+                controlStateService.finishAction(pointCode, null);
                 return;
             }
             publishManual(manualSnapshot(session, reading, session.paused ? "PAUSED" : "RUNNING"));
@@ -287,19 +238,16 @@ public class DeviceSimulator {
 
     /**
      * 按动作实际经过时间生成手动联调读数，不依赖调度周期次数。
-     * 上升使用 lifting-ms，下降使用 lowering-ms，快泄使用三分之一下降时长。
+     * 以模拟器标定转速对应的升降时长为基准，按动作转速折算模拟进度。
      */
     private SensorReading simulateManualReading(ManualSession session, long nowMillis) {
-        long durationMillis = session.action == ControlDto.ChannelAction.ASCENDING
-                ? properties.getLiftingMs()
-                : session.action == ControlDto.ChannelAction.MANUAL_QUICK_RELEASE
-                ? Math.max(1L, properties.getLoweringMs() / 3L)
-                : properties.getLoweringMs();
-        double ratio = Math.min(1D, session.activeElapsed(nowMillis) / (double) Math.max(1L, durationMillis));
+        long durationMillis = session.action.isAscent() ? properties.getLiftingMs() : properties.getLoweringMs();
+        double speedRatio = session.motorRpm / (double) Math.max(1, properties.getManualMotorRpm());
+        double ratio = Math.min(1D, session.activeElapsed(nowMillis) * speedRatio / Math.max(1L, durationMillis));
         BigDecimal progress = BigDecimal.valueOf(ratio);
         BigDecimal displacement;
         BigDecimal force;
-        if (session.action == ControlDto.ChannelAction.ASCENDING) {
+        if (session.action.isAscent()) {
             BigDecimal target = session.targetDisplacementMm.max(session.initialDisplacementMm);
             displacement = interpolate(session.initialDisplacementMm, target, progress);
             BigDecimal peakForce = properties.getFallbackForceKn().max(session.initialForceKn);
@@ -311,7 +259,7 @@ public class DeviceSimulator {
         }
         return new SensorReading(displacement.setScale(2, RoundingMode.HALF_UP),
                 force.setScale(1, RoundingMode.HALF_UP),
-                session.paused ? 0 : properties.getManualMotorRpm(), Instant.ofEpochMilli(nowMillis));
+                session.paused ? 0 : session.motorRpm, Instant.ofEpochMilli(nowMillis));
     }
 
     private BigDecimal interpolate(BigDecimal start, BigDecimal end, BigDecimal progress) {
@@ -328,7 +276,7 @@ public class DeviceSimulator {
     private RealtimeSnapshot manualSnapshot(ManualSession session, SensorReading reading, String state) {
         return new RealtimeSnapshot(null, null, session.pointCode, state,
                 manualStage(session.action), reading.displacementMm(),
-                reading.motorRpm(), reading.forceKn(), reading.capturedAt());
+                "STOPPED".equals(state) ? 0 : reading.motorRpm(), reading.forceKn(), reading.capturedAt());
     }
 
     /** 手动读数先短暂缓存，再推送事件，供事件连接中断时按通道补读。 */
@@ -339,7 +287,7 @@ public class DeviceSimulator {
 
     /** 手动实时快照使用现有阶段名称，以复用工作页流程显示。 */
     private String manualStage(ControlDto.ChannelAction action) {
-        return action == ControlDto.ChannelAction.ASCENDING ? "LIFTING" : "LOWERING";
+        return action.isAscent() ? "LIFTING" : "LOWERING";
     }
 
     /** 自动流程同一快照先写 Redis 最新状态，再广播给当前 SSE 订阅者。 */
@@ -429,7 +377,7 @@ public class DeviceSimulator {
 
     private void dispatchManual(ManualSession session) {
         switch (session.action) {
-            case ASCENDING -> deviceCommandGateway.sendAscending(session.pointCode);
+            case ASCENDING, MANUAL_QUICK_ASCEND -> deviceCommandGateway.sendAscending(session.pointCode);
             case DESCENDING -> deviceCommandGateway.sendDescending(session.pointCode);
             case MANUAL_QUICK_RELEASE -> deviceCommandGateway.sendQuickRelease(session.pointCode);
             default -> throw new IllegalArgumentException("不支持的手动动作：" + session.action);
@@ -442,6 +390,7 @@ public class DeviceSimulator {
         private final String pointCode;
         private final ControlDto.ChannelAction action;
         private final BigDecimal targetDisplacementMm;
+        private final int motorRpm;
         private final BigDecimal initialDisplacementMm;
         private final BigDecimal initialForceKn;
         private final long startedAtMillis;
@@ -450,11 +399,12 @@ public class DeviceSimulator {
         private long accumulatedPauseMillis;
 
         private ManualSession(String pointCode, ControlDto.ChannelAction action,
-                              BigDecimal targetDisplacementMm, BigDecimal initialDisplacementMm,
+                              BigDecimal targetDisplacementMm, int motorRpm, BigDecimal initialDisplacementMm,
                               BigDecimal initialForceKn, long startedAtMillis) {
             this.pointCode = pointCode;
             this.action = action;
             this.targetDisplacementMm = targetDisplacementMm;
+            this.motorRpm = motorRpm;
             this.initialDisplacementMm = initialDisplacementMm;
             this.initialForceKn = initialForceKn;
             this.startedAtMillis = startedAtMillis;

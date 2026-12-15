@@ -89,8 +89,8 @@ public class ControlCommandService {
             clearAlarmLockWhenSafe();
             snapshot = stateService.snapshot();
         }
-        return new ControlDto.ControlStateResponse(snapshot.alarmLocked(), snapshot.globalAction(),
-                snapshot.globalPaused(), snapshot.plcRunStateCode(), snapshot.channels(),
+        return new ControlDto.ControlStateResponse(snapshot.alarmLocked(), snapshot.plcRunStateCode(),
+                snapshot.channels(),
                 plcProperties.isPlcMode(), snapshot.operationPermission(), snapshot.plcPermissionFresh());
     }
 
@@ -148,9 +148,7 @@ public class ControlCommandService {
                         || plcState == ControlDto.PlcRunState.STOPPING) {
                     throw conflict("PLC 状态未就绪，不能执行当前命令：" + plcState);
                 }
-                for (ControlDto.PlcPermission permission : requiredPermissions(request.commandType())) {
-                    stateService.requirePlcPermission(permission);
-                }
+                checkPlcPermissions(request.commandType());
             }
         }
         Long configId = request.configId() == null ? DEFAULT_CONFIG_ID : request.configId();
@@ -174,6 +172,7 @@ public class ControlCommandService {
             case MANUAL_ENABLE -> startManualControl(requirePointCode(request));
             case AUTO_ENABLE -> startAutomaticControl(requirePointCode(request));
             case MANUAL_ASCEND -> startManual(request, configId, ControlDto.ChannelAction.ASCENDING);
+            case MANUAL_QUICK_ASCEND -> startManual(request, configId, ControlDto.ChannelAction.MANUAL_QUICK_ASCEND);
             case MANUAL_DESCEND -> startManual(request, configId, ControlDto.ChannelAction.DESCENDING);
             case MANUAL_QUICK_RELEASE -> startManual(request, configId,
                     ControlDto.ChannelAction.MANUAL_QUICK_RELEASE);
@@ -181,17 +180,15 @@ public class ControlCommandService {
             case MANUAL_RESUME -> resumeManual(requirePointCode(request));
             case MANUAL_STOP -> stopManual(requirePointCode(request));
             case AUTO_TEST_START -> startAutoTest(request, configId, username);
-            case AUTO_QUICK_RELEASE -> startAutoQuickRelease(requirePointCode(request));
             case AUTO_PAUSE -> pauseAutomatic(requirePointCode(request), request.commandNo());
             case AUTO_RESUME -> resumeAutomatic(requirePointCode(request), request.commandNo());
             case AUTO_STOP -> stopAutomatic(requirePointCode(request), request.commandNo());
         }
-        ControlDto.ControlStateResponse response = state();
-        return response;
+        return state();
     }
 
-    private List<ControlDto.PlcPermission> requiredPermissions(ControlDto.CommandType command) {
-        return switch (command) {
+    private void checkPlcPermissions(ControlDto.CommandType command) {
+        List<ControlDto.PlcPermission> required = switch (command) {
             case SELECT_AXIS -> List.of(ControlDto.PlcPermission.SELECT_AXIS);
             case MANUAL_CONNECT -> List.of(ControlDto.PlcPermission.SELECT_AXIS, ControlDto.PlcPermission.MANUAL_MODE);
             case AUTO_CONNECT -> List.of(ControlDto.PlcPermission.SELECT_AXIS, ControlDto.PlcPermission.AUTO_MODE);
@@ -199,15 +196,15 @@ public class ControlCommandService {
             case AUTO_DISCONNECT -> List.of(ControlDto.PlcPermission.AUTO_MODE);
             case ZERO_DISPLACEMENT -> List.of(ControlDto.PlcPermission.ZERO);
             case MANUAL_ENABLE, AUTO_ENABLE -> List.of(ControlDto.PlcPermission.START);
-            case MANUAL_ASCEND -> List.of(ControlDto.PlcPermission.RISE);
+            case MANUAL_ASCEND, MANUAL_QUICK_ASCEND -> List.of(ControlDto.PlcPermission.RISE);
             case MANUAL_DESCEND -> List.of(ControlDto.PlcPermission.FALL);
             case MANUAL_QUICK_RELEASE -> List.of(ControlDto.PlcPermission.MANUAL_RELEASE);
             case AUTO_TEST_START -> List.of(ControlDto.PlcPermission.AUTO_TEST);
-            case AUTO_QUICK_RELEASE -> List.of(ControlDto.PlcPermission.AUTO_RELEASE);
             case MANUAL_PAUSE, AUTO_PAUSE -> List.of(ControlDto.PlcPermission.PAUSE);
             case MANUAL_RESUME, AUTO_RESUME -> List.of(ControlDto.PlcPermission.RESUME);
             case MANUAL_STOP, AUTO_STOP -> List.of();
         };
+        required.forEach(stateService::requirePlcPermission);
     }
 
     /** 报警发生时停止全部运行并锁定控制，故障码保存报警编码。 */
@@ -298,38 +295,39 @@ public class ControlCommandService {
         stateService.startAutomatic(pointCode);
     }
 
+    /** 手动动作只使用当前通道已保存的参数，设备确认后消费本次顶升清零标记。 */
     private void startManual(ControlDto.CommandRequest request, Long configId,
                              ControlDto.ChannelAction action) {
         String pointCode = requirePointCode(request);
         MeasurementPoint point = requirePoint(pointCode);
-        BigDecimal target = null;
-        if (action == ControlDto.ChannelAction.ASCENDING) {
-            TestConfigPoint config = requireConfigPoint(configId, point.getId());
-            target = validateAscent(config.getMaxDisplacement());
+        stateService.assertActionAllowed(pointCode, action, action.isAscent());
+        TestConfigPoint config = requireConfigPoint(configId, point.getId());
+        BigDecimal target = action.isAscent() ? validateAscent(config.getMaxDisplacement()) : null;
+        Integer rpm = action.isQuick() ? config.getQuickMotorRpm() : config.getMotorRpm();
+        if (rpm == null || rpm <= 0) {
+            throw conflict("请先在轴系设置中配置" + (action.isQuick() ? "快顶快泄速度" : "顶升速度"));
         }
-        boolean consumesZero = action == ControlDto.ChannelAction.ASCENDING;
-        stateService.assertActionAllowed(pointCode, action, consumesZero);
-        try {
-            if (plcProperties.isPlcMode()) {
-                if (action == ControlDto.ChannelAction.ASCENDING) {
-                    // 每次上升重写轴系设置的自动目标位移，避免 PLC 沿用上一次动作参数。
-                    deviceGateway.writeManualTarget(pointCode, target);
-                }
-                sendManualPlcAction(pointCode, action);
-            } else {
-                // 手动操作只下发设备动作并监视实时位移，不创建测量任务、运行或采样记录。
-                deviceSimulator.startManualAction(pointCode, action, target);
+        if (plcProperties.isPlcMode()) {
+            // 普通动作也重写转速，避免沿用快顶或快泄留下的高速设定。
+            deviceGateway.writeManualConfiguration(pointCode, target, rpm);
+            stateService.assertActionAllowed(pointCode, action, action.isAscent());
+            checkPlcPermissions(request.commandType());
+            sendManualPlcAction(pointCode, action);
+            stateService.confirmManualAction(pointCode, action, target);
+        } else {
+            stateService.beginAction(pointCode, action, target, action.isAscent());
+            try {
+                deviceSimulator.startManualAction(pointCode, action, target, rpm);
+            } catch (RuntimeException exception) {
+                stateService.finishAction(pointCode, null);
+                throw exception;
             }
-            stateService.beginAction(pointCode, action, target, consumesZero);
-        } catch (RuntimeException exception) {
-            stateService.finishAction(pointCode, null);
-            throw exception;
         }
     }
 
     private void sendManualPlcAction(String pointCode, ControlDto.ChannelAction action) {
         switch (action) {
-            case ASCENDING -> deviceGateway.sendAscending(pointCode);
+            case ASCENDING, MANUAL_QUICK_ASCEND -> deviceGateway.sendAscending(pointCode);
             case DESCENDING -> deviceGateway.sendDescending(pointCode);
             case MANUAL_QUICK_RELEASE -> deviceGateway.sendQuickRelease(pointCode);
             case IDLE, AUTO_TEST -> throw new IllegalArgumentException("不是手动 PLC 动作：" + action);
@@ -338,7 +336,7 @@ public class ControlCommandService {
 
     private void stopManual(String pointCode) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
-        boolean manualAction = channel.action() == ControlDto.ChannelAction.ASCENDING
+        boolean manualAction = channel.action().isAscent()
                 || channel.action() == ControlDto.ChannelAction.DESCENDING
                 || channel.action() == ControlDto.ChannelAction.MANUAL_QUICK_RELEASE;
         if (channel.mode() != ControlDto.ControlMode.MANUAL || !manualAction) {
@@ -374,7 +372,7 @@ public class ControlCommandService {
 
     private ControlDto.ChannelState requireManualAction(String pointCode, boolean paused) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
-        boolean manualAction = channel.action() == ControlDto.ChannelAction.ASCENDING
+        boolean manualAction = channel.action().isAscent()
                 || channel.action() == ControlDto.ChannelAction.DESCENDING
                 || channel.action() == ControlDto.ChannelAction.MANUAL_QUICK_RELEASE;
         if (!manualAction || channel.paused() != paused) {
@@ -425,68 +423,19 @@ public class ControlCommandService {
         return channel;
     }
 
-    /** 校验当前自动模式后，为全部启用通道启动不落库的自动快泄设备会话。 */
-    private void startAutoQuickRelease(String pointCode) {
-        stateService.connectAutoQuickRelease(pointCode);
-        try {
-            if (plcProperties.isPlcMode()) {
-                deviceGateway.sendAutomaticQuickRelease(pointCode);
-            } else {
-                List<String> pointCodes = pointMapper.selectList(Wrappers.<MeasurementPoint>lambdaQuery()
-                                .eq(MeasurementPoint::getEnabled, 1)
-                                .orderByAsc(MeasurementPoint::getSortNo))
-                        .stream().map(MeasurementPoint::getPointCode).toList();
-                deviceSimulator.startAutoQuickRelease(pointCodes);
-            }
-        } catch (RuntimeException exception) {
-            if (!plcProperties.isPlcMode()) {
-                deviceSimulator.stopAutoQuickRelease();
-            }
-            stateService.disconnectAutoQuickRelease();
-            throw exception;
-        }
-    }
-
     private void pauseAutomatic(String pointCode, String commandNo) {
-        if (stateService.snapshot().globalAction() == ControlDto.GlobalAction.AUTO_QUICK_RELEASE) {
-            if (plcProperties.isPlcMode()) {
-                deviceGateway.sendPause(pointCode);
-            } else {
-                deviceSimulator.pauseAutoQuickRelease();
-            }
-            stateService.pauseAutoQuickRelease();
-            return;
-        }
         ControlDto.ChannelState channel = requireAutoRun(pointCode, false);
         taskService.command(channel.runId(), new TaskDto.CommandRequest(commandNo, TaskDto.CommandType.PAUSE));
         stateService.pauseChannelAction(pointCode);
     }
 
     private void resumeAutomatic(String pointCode, String commandNo) {
-        if (stateService.snapshot().globalAction() == ControlDto.GlobalAction.AUTO_QUICK_RELEASE) {
-            if (plcProperties.isPlcMode()) {
-                deviceGateway.sendResume(pointCode);
-            } else {
-                deviceSimulator.resumeAutoQuickRelease();
-            }
-            stateService.resumeAutoQuickRelease();
-            return;
-        }
         ControlDto.ChannelState channel = requireAutoRun(pointCode, true);
         taskService.command(channel.runId(), new TaskDto.CommandRequest(commandNo, TaskDto.CommandType.RESUME));
         stateService.resumeChannelAction(pointCode);
     }
 
     private void stopAutomatic(String pointCode, String commandNo) {
-        if (stateService.snapshot().globalAction() == ControlDto.GlobalAction.AUTO_QUICK_RELEASE) {
-            if (plcProperties.isPlcMode()) {
-                deviceGateway.sendStop(pointCode);
-            } else {
-                deviceSimulator.stopAutoQuickRelease();
-            }
-            stateService.disconnectAutoQuickRelease();
-            return;
-        }
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         if (channel.mode() != ControlDto.ControlMode.AUTO
                 || channel.action() != ControlDto.ChannelAction.AUTO_TEST || channel.runId() == null) {

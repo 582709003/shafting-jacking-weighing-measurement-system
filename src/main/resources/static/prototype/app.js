@@ -14,13 +14,15 @@ const plcRunStateLabels = {
     50: "已暂停", 60: "停止中", 70: "已停止", 80: "已完成", 90: "故障", 100: "急停"
 };
 const channelTaskLabels = { ASCENDING: "手动上升", DESCENDING: "手动下降",
-    MANUAL_QUICK_RELEASE: "手动快泄", AUTO_TEST: "自动测试" };
+    MANUAL_QUICK_ASCEND: "手动快顶", MANUAL_QUICK_RELEASE: "手动快泄", AUTO_TEST: "自动测试" };
+const manualActions = ["ASCENDING", "DESCENDING", "MANUAL_QUICK_ASCEND", "MANUAL_QUICK_RELEASE"];
 const parameterRows = [
     ["标准值", "kN", "standardForce", "0.01"],
     ["总值", "kN", "totalValue", "0.01"],
     ["顶升系数", "", "jackingCoefficient", "0.0001"],
     ["自动目标位移", "mm", "maxDisplacement", "0.01"],
     ["顶升速度", "r/min", "motorRpm", "1"],
+    ["快顶快泄速度", "r/min", "quickMotorRpm", "1"],
     ["压力间隔", "MPa", "pressureIntervalMpa", "1"],
     ["时间间隔", "s", "holdSeconds", "1"]
 ];
@@ -124,7 +126,7 @@ function renderSettingsForm() {
     const channelIndex = pointCodes.indexOf(activeSettingsPointCode);
     const point = configByPoint.get(activeSettingsPointCode) || {};
     const defaults = { standardForce: 0, totalValue: 0, jackingCoefficient: 1,
-        maxDisplacement: 0, motorRpm: 0, pressureIntervalMpa: 1, holdSeconds: 0 };
+        maxDisplacement: 0, motorRpm: 0, quickMotorRpm: "", pressureIntervalMpa: 1, holdSeconds: 0 };
     form.innerHTML = `<div class="settings-form-head"><div><p>当前通道</p><h2>${channels[channelIndex]}</h2></div><span>单通道新增或更新</span></div>
         <div class="settings-field-grid">${parameterRows.map(([name, unit, field, step]) => `
             <label class="settings-field"><span>${name}</span><div><input type="number" min="${field === "pressureIntervalMpa" ? 1 : step}" step="${step}" data-field="${field}" aria-label="${channels[channelIndex]}${name}" value="${point[field] ?? defaults[field]}" required><small>${unit}</small></div></label>`).join("")}</div>`;
@@ -175,6 +177,11 @@ async function saveSettingsConfig() {
         if (!Number.isFinite(value) || value <= 0) {
             input.focus();
             showSettingsNotice("error", `${channel}${name}必须大于 0。`);
+            return;
+        }
+        if (field === "quickMotorRpm" && (!Number.isInteger(value) || value > 2147483647)) {
+            input.focus();
+            showSettingsNotice("error", `${channel}快顶快泄速度必须是有效的正整数。`);
             return;
         }
         if (field === "pressureIntervalMpa" && (!Number.isInteger(value) || value > 32767)) {
@@ -232,7 +239,7 @@ async function sendControlCommand(commandType, options = {}) {
             body: JSON.stringify({
                 commandNo,
                 commandType,
-                pointCode: options.global ? null : (options.pointCode || activePointCode),
+                pointCode: options.pointCode || activePointCode,
                 targetDisplacementMm: options.targetDisplacementMm ?? null,
                 configId: 1
             })
@@ -291,17 +298,16 @@ function selectedChannelState() {
 
 function syncCurrentRun() {
     const selected = selectedChannelState();
-    const manualAction = ["ASCENDING", "DESCENDING", "MANUAL_QUICK_RELEASE"].includes(selected?.action);
-    const globalQuickRelease = controlState?.globalAction === "AUTO_QUICK_RELEASE";
+    const manualAction = manualActions.includes(selected?.action);
     const subscriptionKey = selected?.runId ? `run:${selected.runId}`
-            : (manualAction || globalQuickRelease) ? `point:${selected.pointCode}` : undefined;
+            : manualAction ? `point:${selected.pointCode}` : undefined;
     // 待机不属于运行态，否则通道点击会被误判为动作中并禁止切换。
     if (!subscriptionKey) {
         closeRealtimeSubscription();
         currentRun = undefined;
         return;
     }
-    const state = selected.paused || (globalQuickRelease && controlState.globalPaused) ? "PAUSED" : "RUNNING";
+    const state = selected.paused ? "PAUSED" : "RUNNING";
     if (currentRun?.subscriptionKey !== subscriptionKey) {
         currentRun = { runId: selected.runId, pointCode: selected.pointCode,
             subscriptionKey, state, processStage: "WAITING" };
@@ -389,7 +395,7 @@ function stateName(state) {
 
 function isChannelLifting(channel, run) {
     if (!channel || channel.paused) return false;
-    if (channel.action === "ASCENDING") return true;
+    if (channel.action === "ASCENDING" || channel.action === "MANUAL_QUICK_ASCEND") return true;
     return channel.action === "AUTO_TEST" && run?.pointCode === channel.pointCode
             && run.state === "RUNNING" && run.processStage === "LIFTING";
 }
@@ -412,15 +418,14 @@ function renderShaftVisual() {
         qa(".flow-arrow", node).forEach(arrow => arrow.textContent = lowering ? "↓" : "↑");
         const status = q("small", node);
         const simulatedState = controlState?.alarmLocked ? "故障"
-                : channel?.paused || controlState?.globalPaused ? "已暂停"
-                : channel?.action !== "IDLE" || controlState?.globalAction !== "IDLE" ? "运行中"
+                : channel?.paused ? "已暂停"
+                : channel?.action !== "IDLE" ? "运行中"
                 : channel?.manualStarted ? "已启动" : "待机";
         status.textContent = current ? (plcRunStateCode == null
                 ? simulatedState : `${plcRunStateCode} ${plcRunStateLabels[plcRunStateCode]}`) : "待机";
         status.title = current && plcRunStateCode != null ? `PLC RunState ${plcRunStateCode}` : "";
         const task = q(".task-label", node);
-        task.textContent = controlState?.globalAction === "AUTO_QUICK_RELEASE"
-                ? "自动快泄" : channelTaskLabels[channel?.action] || "无任务";
+        task.textContent = channelTaskLabels[channel?.action] || "无任务";
     });
 }
 
@@ -432,7 +437,7 @@ function renderControlState() {
     if (!controlState || !sessionContext) return;
     const canControl = sessionContext.roles.some(role => ["ADMIN", "ENGINEER", "OPERATOR"].includes(role));
     const channel = selectedChannelState();
-    const globalQuickRelease = controlState.globalAction === "AUTO_QUICK_RELEASE";
+    const config = configByPoint.get(activePointCode);
     const plcTransitioning = [0, 20, 40, 60, 90, 100].includes(controlState.plcRunStateCode);
     const anyAction = controlState.channels.some(item => item.action !== "IDLE") || plcTransitioning;
     const manual = channel.mode === "MANUAL";
@@ -440,49 +445,54 @@ function renderControlState() {
     const idle = channel.action === "IDLE";
     const available = !controlState.alarmLocked;
     const plcPermissionFresh = controlState.plcPermissionFresh && Date.now() - controlStateReceivedAt <= 3000;
-    const globalPaused = controlState.globalPaused;
-    const config = configByPoint.get(activePointCode);
-    const target = Number(config?.maxDisplacement || 0);
-    const automaticTargetConfigured = Number(config?.maxDisplacement) > 0;
-    const automaticConfigured = automaticTargetConfigured && Number(config?.pressureIntervalMpa) > 0;
-    const targetValid = target > 0;
+    const targetValid = Number(config?.maxDisplacement) > 0;
+    const automaticConfigured = targetValid && Number(config?.pressureIntervalMpa) > 0;
+    const normalSpeedValid = Number(config?.motorRpm) > 0;
+    const quickSpeedValid = Number(config?.quickMotorRpm) > 0;
 
     setButtonState(q("#manualModeButton"), manual);
     q("#manualModeButton b").textContent = manual ? "断开手动" : "接通手动";
-    q("#manualModeButton").disabled = !canControl || !available || globalQuickRelease || anyAction
+    q("#manualModeButton").disabled = !canControl || !available || anyAction
             || (!manual && !idle);
     setButtonState(q("#autoModeButton"), automatic);
     q("#autoModeButton b").textContent = automatic ? "断开自动" : "接通自动";
-    q("#autoModeButton").disabled = !canControl || !available || globalQuickRelease || anyAction
+    q("#autoModeButton").disabled = !canControl || !available || anyAction
             || (!automatic && !idle);
 
     setButtonState(q("#manualStartButton"), channel.manualStarted);
     q("#manualStartButton b").textContent = channel.manualStarted ? "手动控制已启动" : "启动手动控制";
     q("#manualStartButton").disabled = !canControl || !available || !manual || !idle
-            || anyAction || globalQuickRelease || channel.manualStarted;
+            || anyAction || channel.manualStarted;
     setButtonState(q("#autoStartButton"), channel.automaticStarted);
     q("#autoStartButton b").textContent = channel.automaticStarted ? "自动控制已启动" : "启动自动控制";
     q("#autoStartButton").disabled = !canControl || !available || !automatic || !idle
-            || anyAction || globalQuickRelease || channel.automaticStarted;
+            || anyAction || channel.automaticStarted;
 
     q("#zeroDisplacementButton").disabled = !canControl || !available || channel.mode === "OFF"
-            || !idle || globalQuickRelease || plcTransitioning;
+            || !idle || plcTransitioning;
     q("#zeroDisplacementButton").classList.toggle("zeroed", channel.zeroed);
     q("#zeroDisplacementButton").textContent = channel.zeroed ? "位移已清零" : "本通道位移清零";
 
     setButtonState(q("#manualAscendButton"), channel.action === "ASCENDING");
     setButtonState(q("#manualDescendButton"), channel.action === "DESCENDING");
+    setButtonState(q("#manualQuickAscendButton"), channel.action === "MANUAL_QUICK_ASCEND");
     setButtonState(q("#manualQuickReleaseButton"), channel.action === "MANUAL_QUICK_RELEASE");
-    const manualAction = ["ASCENDING", "DESCENDING", "MANUAL_QUICK_RELEASE"].includes(channel.action);
-    const manualActionAllowed = canControl && available && manual && channel.manualStarted
-            && idle && !anyAction && !globalQuickRelease;
-    q("#manualAscendButton").disabled = !manualActionAllowed || !channel.zeroed
-            || !targetValid;
-    q("#manualAscendButton").title = !targetValid
-            ? "请先在轴系设置中配置自动目标位移"
+    const manualAction = manualActions.includes(channel.action);
+    const manualActionAllowed = canControl && available && manual && channel.manualStarted && idle && !anyAction;
+    const ascentHint = !targetValid ? "请先在轴系设置中配置自动目标位移"
             : !channel.zeroed ? "请在手动模式下重新执行本通道位移清零" : "";
-    q("#manualDescendButton").disabled = !manualActionAllowed;
-    q("#manualQuickReleaseButton").disabled = !manualActionAllowed;
+    const quickHint = quickSpeedValid ? "" : "请先在轴系设置中配置快顶快泄速度";
+    const normalHint = normalSpeedValid ? "" : "请先在轴系设置中配置顶升速度";
+    for (const [selector, hint] of [
+        ["#manualAscendButton", normalHint || ascentHint],
+        ["#manualDescendButton", normalHint],
+        ["#manualQuickAscendButton", quickHint || ascentHint],
+        ["#manualQuickReleaseButton", quickHint]
+    ]) {
+        const button = q(selector);
+        button.disabled = !manualActionAllowed || Boolean(hint);
+        button.title = hint;
+    }
     setButtonState(q("#manualPauseButton"), manualAction && channel.paused);
     q("#manualPauseButton b").textContent = channel.paused ? "继续" : "暂停";
     q("#manualPauseButton").disabled = !canControl || !available || plcTransitioning || !manualAction;
@@ -492,25 +502,16 @@ function renderControlState() {
     const autoTestActive = channel.action === "AUTO_TEST";
     setButtonState(q("#startAutoTestButton"), autoTestActive);
     q("#startAutoTestButton").disabled = !canControl || !available || !automatic || !channel.automaticStarted || !idle
-            || anyAction || !channel.zeroed || globalQuickRelease || !automaticConfigured;
+            || anyAction || !channel.zeroed || !automaticConfigured;
     q("#startAutoTestButton").title = !channel.zeroed
             ? "请在自动模式下重新执行本通道位移清零"
             : !automaticConfigured ? "请先配置自动目标位移和压力间隔" : "";
-    setButtonState(q("#autoQuickReleaseButton"), globalQuickRelease);
-    q("#autoQuickReleaseButton").disabled = !canControl || !available || !automatic || !channel.automaticStarted
-            || globalQuickRelease || anyAction;
     setButtonState(q("#autoPauseButton"), autoTestActive && channel.paused);
     q("#autoPauseButton b").textContent = channel.paused ? "继续" : "暂停";
     q("#autoPauseButton").disabled = !canControl || !available || plcTransitioning || !autoTestActive;
     q("#autoStopButton").disabled = !canControl || !available || !autoTestActive;
     setButtonState(q("#autoStopButton"), false);
-    setButtonState(q("#globalQuickReleasePauseButton"), globalQuickRelease && globalPaused);
-    q("#globalQuickReleasePauseButton b").textContent = globalPaused ? "继续全部快泄" : "暂停全部快泄";
-    q("#globalQuickReleasePauseButton").disabled = !canControl || !available || plcTransitioning || !globalQuickRelease;
-    q("#globalQuickReleaseStopButton").disabled = !canControl || !available || !globalQuickRelease;
-    setButtonState(q("#globalQuickReleaseStopButton"), false);
-
-    qa("#workChannelStrip button").forEach(button => button.disabled = !canControl || anyAction || globalQuickRelease
+    qa("#workChannelStrip button").forEach(button => button.disabled = !canControl || anyAction
             || controlState.alarmLocked || controlState.channels.some(item => item.manualStarted || item.automaticStarted)
             || (controlState.plcMode && (!canControl || !plcPermissionFresh
                     || controlState.operationPermission?.allowSelectAxis !== true)));
@@ -531,17 +532,15 @@ function renderControlState() {
         gate("#manualStartButton", "allowStart", !manual || channel.manualStarted);
         gate("#autoStartButton", "allowStart", !automatic || channel.automaticStarted);
         gate("#zeroDisplacementButton", "allowZero", channel.mode === "OFF");
-        gate("#manualAscendButton", "allowRise", !targetValid);
+        gate("#manualAscendButton", "allowRise");
+        gate("#manualQuickAscendButton", "allowRise");
         gate("#manualDescendButton", "allowFall");
         gate("#manualQuickReleaseButton", "allowManualRelease");
         gate("#startAutoTestButton", "allowAutoTest", !automaticConfigured || !channel.zeroed);
-        gate("#autoQuickReleaseButton", "allowAutoRelease");
         gate("#manualPauseButton", channel.paused ? "allowResume" : "allowPause", !manualAction);
         gate("#autoPauseButton", channel.paused ? "allowResume" : "allowPause", !autoTestActive);
-        gate("#globalQuickReleasePauseButton", globalPaused ? "allowResume" : "allowPause", !globalQuickRelease);
-        ["#manualStopButton", "#autoStopButton", "#globalQuickReleaseStopButton"].forEach((id, index) => {
-            q(id).disabled = !canControl || ![manualAction, autoTestActive, globalQuickRelease][index];
-        });
+        q("#manualStopButton").disabled = !canControl || !manualAction;
+        q("#autoStopButton").disabled = !canControl || !autoTestActive;
     }
     renderShaftVisual();
     qa("[data-alarm-reset-required]").forEach(button => {
@@ -553,15 +552,14 @@ function renderControlState() {
             : controlCommandPending ? "指令下发中，请等待 PLC 确认"
             : controlState.alarmLocked ? "报警锁定：请关闭全部报警后重新启用"
             : controlState.plcMode && !plcPermissionFresh ? "PLC 操作许可缺失或已过期"
-            : globalQuickRelease ? (globalPaused ? "全部通道自动快泄已暂停" : "全部通道自动快泄中")
             : channel.action !== "IDLE" ? (channel.paused ? `${actionName(channel.action)} · 已暂停` : actionName(channel.action))
             : channel.automaticStarted ? "自动控制已启动，等待任务"
             : channel.zeroed ? "位移已清零，等待启动" : `${modeName(channel.mode)} · 就绪`;
-    q("#runStateLabel").classList.toggle("live", anyAction || globalQuickRelease);
+    q("#runStateLabel").classList.toggle("live", anyAction);
     if (controlCommandPending) {
         qa("#workChannelStrip button, #zeroDisplacementButton, .control-panel button")
                 .forEach(button => {
-                    if (!button.matches("#manualStopButton, #autoStopButton, #globalQuickReleaseStopButton")) {
+                    if (!button.matches("#manualStopButton, #autoStopButton")) {
                         button.disabled = true;
                     }
                 });
@@ -575,7 +573,8 @@ function setButtonState(button, active) {
 }
 
 function actionName(action) {
-    return { ASCENDING: "手动上升中", DESCENDING: "手动下降中", MANUAL_QUICK_RELEASE: "手动快泄中",
+    return { ASCENDING: "手动上升中", DESCENDING: "手动下降中", MANUAL_QUICK_ASCEND: "手动快顶中",
+        MANUAL_QUICK_RELEASE: "手动快泄中",
         AUTO_TEST: "自动测试运行中" }[action] || "就绪";
 }
 
@@ -589,9 +588,11 @@ function renderChannelLimits() {
     const displacement = Number(config.maxDisplacement);
     const pressureInterval = Number(config.pressureIntervalMpa);
     const missing = [displacement <= 0 ? "自动目标位移" : "",
-        pressureInterval <= 0 ? "压力间隔" : ""].filter(Boolean);
+        pressureInterval <= 0 ? "压力间隔" : "",
+        !(config.quickMotorRpm > 0) ? "快顶快泄速度" : "",
+        !(config.motorRpm > 0) ? "顶升速度" : ""].filter(Boolean);
     q("#channelLimitText").textContent = missing.length > 0
-            ? `${missing.join("、")}未配置，相关上升动作不可用`
+            ? `${missing.join("、")}未配置，对应动作不可用`
             : `压力间隔 ${pressureInterval.toFixed(0)} MPa`;
 }
 
@@ -1734,9 +1735,10 @@ function setupAuthenticatedActions() {
             .catch(showControlError));
     q("#autoStartButton").addEventListener("click", () => sendControlCommand("AUTO_ENABLE")
             .catch(showControlError));
-    q("#manualAscendButton").addEventListener("click", () => sendControlCommand("MANUAL_ASCEND", {
-        targetDisplacementMm: null
-    }).catch(showControlError));
+    q("#manualAscendButton").addEventListener("click", () => sendControlCommand("MANUAL_ASCEND")
+            .catch(showControlError));
+    q("#manualQuickAscendButton").addEventListener("click", () => sendControlCommand("MANUAL_QUICK_ASCEND")
+            .catch(showControlError));
     q("#manualDescendButton").addEventListener("click", () => sendControlCommand("MANUAL_DESCEND")
             .catch(showControlError));
     q("#manualQuickReleaseButton").addEventListener("click", () => sendControlCommand("MANUAL_QUICK_RELEASE")
@@ -1747,19 +1749,10 @@ function setupAuthenticatedActions() {
             .catch(showControlError));
     q("#startAutoTestButton").addEventListener("click", () => sendControlCommand("AUTO_TEST_START")
             .catch(showControlError));
-    q("#autoQuickReleaseButton").addEventListener("click", () => q("#autoQuickReleaseDialog").showModal());
-    q("#confirmAutoQuickReleaseButton").addEventListener("click", () => {
-        q("#autoQuickReleaseDialog").close();
-        sendControlCommand("AUTO_QUICK_RELEASE").catch(showControlError);
-    });
     q("#autoPauseButton").addEventListener("click", () => sendControlCommand(
             selectedChannelState().paused ? "AUTO_RESUME" : "AUTO_PAUSE")
             .catch(showControlError));
     q("#autoStopButton").addEventListener("click", () => sendControlCommand("AUTO_STOP")
-            .catch(showControlError));
-    q("#globalQuickReleasePauseButton").addEventListener("click", () => sendControlCommand(
-            controlState.globalPaused ? "AUTO_RESUME" : "AUTO_PAUSE").catch(showControlError));
-    q("#globalQuickReleaseStopButton").addEventListener("click", () => sendControlCommand("AUTO_STOP")
             .catch(showControlError));
     q("#refreshResultButton").addEventListener("click", () => loadCurrentResult()
             .catch(showValueResultError));

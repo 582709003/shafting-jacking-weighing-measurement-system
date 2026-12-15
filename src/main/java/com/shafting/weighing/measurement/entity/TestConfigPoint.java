@@ -48,6 +48,10 @@ public class TestConfigPoint {
     @TableField("motor_rpm")
     private Integer motorRpm;
 
+    /** 手动快顶、快泄共用的整数转速，单位 r/min，空表示未配置。 */
+    @TableField("quick_motor_rpm")
+    private Integer quickMotorRpm;
+
     /** 自动顶升压力间隔，单位 MPa。 */
     @TableField("pressure_interval_mpa")
     private BigDecimal pressureIntervalMpa;
@@ -126,6 +130,14 @@ public class TestConfigPoint {
 
     public void setMotorRpm(Integer motorRpm) {
         this.motorRpm = motorRpm;
+    }
+
+    public Integer getQuickMotorRpm() {
+        return quickMotorRpm;
+    }
+
+    public void setQuickMotorRpm(Integer quickMotorRpm) {
+        this.quickMotorRpm = quickMotorRpm;
     }
 
     public BigDecimal getPressureIntervalMpa() {

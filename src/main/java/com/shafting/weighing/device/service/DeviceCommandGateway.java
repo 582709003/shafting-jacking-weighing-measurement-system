@@ -35,7 +35,7 @@ public class DeviceCommandGateway {
     /**
      * 每次接通模式都重新选择页面当前通道并确认模式。
      *
-     * <p>业务参数在上升或自动测量动作触发前写入，接通模式不写参数。</p>
+     * <p>业务参数在手动动作或自动测量触发前写入，接通模式不写参数。</p>
      */
     public void connectMode(String pointCode, ControlDto.ControlMode mode) {
         if (!properties.isPlcMode()) {
@@ -222,12 +222,6 @@ public class DeviceCommandGateway {
         return value;
     }
 
-    /** 下发六通道自动快泄脉冲并确认动作反馈。 */
-    public void sendAutomaticQuickRelease(String pointCode) {
-        pulseAction(PlcPointCatalog.Control.AUTO_QUICK_RELEASE, ControlDto.PlcTaskType.AUTO_RELEASE,
-                ControlDto.PlcRunState.RUNNING);
-    }
-
     /** 下发停止脉冲并确认 PLC 进入已停止状态。 */
     public void sendStop(String pointCode) {
         if (!properties.isPlcMode()) {
@@ -261,14 +255,20 @@ public class DeviceCommandGateway {
                 values.get("motorRpm").intValue(), Instant.now());
     }
 
-    /** 手动上升前复用当前通道配方中的顶升距离 REAL 点，并回读一致。 */
-    public void writeManualTarget(String pointCode, BigDecimal targetDisplacementMm) {
+    /** 手动动作前写入并核对当前通道的转速（r/min）。上升和快顶同时写入目标位移（mm），由 PLC 到位停机。 */
+    public void writeManualConfiguration(String pointCode, BigDecimal targetDisplacementMm, int rpm) {
         if (!properties.isPlcMode()) {
             return;
         }
-        String address = PlcPointCatalog.channel(pointCode).maxDisplacement();
-        writeAndVerify(Map.of(address, targetDisplacementMm.floatValue()),
-                Map.of(address, targetDisplacementMm));
+        PlcPointCatalog.ChannelTags tags = PlcPointCatalog.channel(pointCode);
+        Map<String, BigDecimal> expected = new LinkedHashMap<>();
+        expected.put(tags.configuredMotorRpm(), BigDecimal.valueOf(rpm));
+        if (targetDisplacementMm != null) {
+            expected.put(tags.maxDisplacement(), targetDisplacementMm);
+        }
+        Map<String, Object> writes = new LinkedHashMap<>();
+        expected.forEach((address, value) -> writes.put(address, value.floatValue()));
+        writeAndVerify(writes, expected);
     }
 
     /** 自动测量前下发 PLC 控制需要的四项参数并逐项回读。 */

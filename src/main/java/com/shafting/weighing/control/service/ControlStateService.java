@@ -25,8 +25,6 @@ public class ControlStateService {
 
     private final Map<String, MutableChannelState> channels = new LinkedHashMap<>();
     private boolean alarmLocked;
-    private ControlDto.GlobalAction globalAction = ControlDto.GlobalAction.IDLE;
-    private boolean globalPaused;
     private ControlDto.PlcRunState plcRunState;
     private Map<String, Boolean> plcPermissions = Map.of();
     private Instant plcPermissionAt;
@@ -44,7 +42,7 @@ public class ControlStateService {
     public synchronized ControlDto.ControlStateResponse snapshot() {
         boolean fresh = plcPermissionAt != null && !Instant.now().isAfter(plcPermissionAt.plus(PERMISSION_MAX_AGE))
                 && plcPermissions.size() == ControlDto.PlcPermission.values().length;
-        return new ControlDto.ControlStateResponse(alarmLocked, globalAction, globalPaused,
+        return new ControlDto.ControlStateResponse(alarmLocked,
                 plcRunState == null ? null : plcRunState.code(),
                 channels.values().stream().map(MutableChannelState::snapshot).toList(),
                 false, fresh ? plcPermissions : Map.of(), fresh);
@@ -121,7 +119,7 @@ public class ControlStateService {
             throw new IllegalArgumentException("接通模式不能为 OFF");
         }
         requireChannel(pointCode);
-        if (activeChannel() != null || globalAction != ControlDto.GlobalAction.IDLE) {
+        if (activeChannel() != null) {
             throw conflict("动作执行期间不能切换模式");
         }
         for (MutableChannelState channel : channels.values()) {
@@ -136,7 +134,7 @@ public class ControlStateService {
     public synchronized void assertSelectAxisAllowed(String pointCode) {
         requireUnlocked();
         requireChannel(pointCode);
-        if (activeChannel() != null || globalAction != ControlDto.GlobalAction.IDLE
+        if (activeChannel() != null
                 || channels.values().stream().anyMatch(channel -> channel.manualStarted || channel.automaticStarted)) {
             throw conflict("控制已启动或动作执行中，不能切换通道");
         }
@@ -148,18 +146,15 @@ public class ControlStateService {
         requireChannel(pointCode).reset();
     }
 
-    /** 在向 PLC 发送模式断开脉冲前校验当前模式和全局动作。 */
+    /** 在向 PLC 发送模式断开脉冲前校验当前模式。 */
     public synchronized void assertDisconnectModeAllowed(String pointCode, ControlDto.ControlMode expectedMode) {
         MutableChannelState channel = requireChannel(pointCode);
         if (channel.mode != expectedMode) {
             throw conflict("当前通道未接通该模式");
         }
-        if (globalAction != ControlDto.GlobalAction.IDLE) {
-            throw conflict("请先停止自动快泄");
-        }
     }
 
-    /** 记录当前通道位移已清零；下一次手动上升或自动测试启动时消费。 */
+    /** 记录当前通道位移已清零；下一次手动上升、快顶或自动测试启动时消费。 */
     public synchronized void markZeroed(String pointCode) {
         assertZeroAllowed(pointCode);
         requireChannel(pointCode).zeroed = true;
@@ -199,7 +194,7 @@ public class ControlStateService {
         }
     }
 
-    /** 自动模式启动后获得执行自动测试或全通道快泄的许可。 */
+    /** 自动模式启动后获得执行自动测试的许可。 */
     public synchronized void startAutomatic(String pointCode) {
         assertAutomaticStartAllowed(pointCode);
         requireChannel(pointCode).automaticStarted = true;
@@ -212,8 +207,7 @@ public class ControlStateService {
         if (channel.mode != ControlDto.ControlMode.AUTO) {
             throw conflict("请先接通自动模式");
         }
-        if (channel.action != ControlDto.ChannelAction.IDLE || channel.automaticStarted
-                || globalAction != ControlDto.GlobalAction.IDLE) {
+        if (channel.action != ControlDto.ChannelAction.IDLE || channel.automaticStarted) {
             throw conflict("自动控制已启动或正在执行动作");
         }
     }
@@ -228,7 +222,7 @@ public class ControlStateService {
         assertActionAllowed(pointCode, action, consumesZero);
         MutableChannelState channel = requireChannel(pointCode);
         if (consumesZero) {
-            // 清零只对一次上升或自动测试有效，设备确认启动成功后立即消费。
+            // 清零只对一次上升、快顶或自动测试有效。
             channel.zeroed = false;
         }
         channel.action = action;
@@ -236,11 +230,31 @@ public class ControlStateService {
         channel.targetDisplacementMm = targetDisplacementMm;
     }
 
+    /** 确认手动动作。轮询可能在脉冲应答前已读到同一动作，不能把它当作另一次启动。 */
+    public synchronized void confirmManualAction(String pointCode, ControlDto.ChannelAction action,
+                                                 BigDecimal target) {
+        MutableChannelState channel = requireChannel(pointCode);
+        if (channel.action == ControlDto.ChannelAction.IDLE) {
+            beginAction(pointCode, action, target, action.isAscent());
+            return;
+        }
+        requireUnlocked();
+        requireMode(channel, action);
+        if (channel.action != action && !(channel.action.isAscent() && action.isAscent())) {
+            throw conflict("PLC 当前动作与手动指令不一致");
+        }
+        channel.action = action;
+        channel.targetDisplacementMm = target;
+        if (action.isAscent()) {
+            channel.zeroed = false;
+        }
+    }
+
     /** 在向 PLC 发送动作脉冲前执行报警、模式、互斥和清零校验。 */
     public synchronized void assertActionAllowed(String pointCode, ControlDto.ChannelAction action,
                                                   boolean consumesZero) {
         requireUnlocked();
-        if (globalAction != ControlDto.GlobalAction.IDLE || activeChannel() != null) {
+        if (activeChannel() != null) {
             throw conflict("已有通道正在执行动作");
         }
         MutableChannelState channel = requireChannel(pointCode);
@@ -291,52 +305,6 @@ public class ControlStateService {
         }
     }
 
-    /** 启动六通道自动快泄；其他动作未停止时禁止启动。 */
-    public synchronized void connectAutoQuickRelease(String pointCode) {
-        requireUnlocked();
-        MutableChannelState channel = requireChannel(pointCode);
-        if (channel.mode != ControlDto.ControlMode.AUTO) {
-            throw conflict("请先接通当前通道自动模式");
-        }
-        if (!channel.automaticStarted) {
-            throw conflict("请先启动自动控制");
-        }
-        if (activeChannel() != null) {
-            throw conflict("仍有通道动作未停止");
-        }
-        if (globalAction != ControlDto.GlobalAction.IDLE) {
-            throw conflict("自动快泄已经启动");
-        }
-        globalAction = ControlDto.GlobalAction.AUTO_QUICK_RELEASE;
-        globalPaused = false;
-    }
-
-    /** 暂停六通道自动快泄。 */
-    public synchronized void pauseAutoQuickRelease() {
-        if (globalAction != ControlDto.GlobalAction.AUTO_QUICK_RELEASE || globalPaused) {
-            throw conflict("没有可暂停的自动快泄");
-        }
-        globalPaused = true;
-    }
-
-    /** 恢复六通道自动快泄。 */
-    public synchronized void resumeAutoQuickRelease() {
-        requireUnlocked();
-        if (globalAction != ControlDto.GlobalAction.AUTO_QUICK_RELEASE || !globalPaused) {
-            throw conflict("没有已暂停的自动快泄");
-        }
-        globalPaused = false;
-    }
-
-    /** 断开六通道自动快泄。 */
-    public synchronized void disconnectAutoQuickRelease() {
-        if (globalAction != ControlDto.GlobalAction.AUTO_QUICK_RELEASE) {
-            throw conflict("自动快泄未接通");
-        }
-        globalAction = ControlDto.GlobalAction.IDLE;
-        globalPaused = false;
-    }
-
     /** 返回当前动作关联的运行主键，没有活动运行时为空。 */
     public synchronized Long activeRunId() {
         MutableChannelState active = activeChannel();
@@ -357,7 +325,7 @@ public class ControlStateService {
      *
      * @param pointCode PLC 当前选择通道；反馈无有效通道时为空
      * @param modeCode 0断开、1手动、2自动
-     * @param actionCode 当前任务编码：0无任务、10手动上升、20手动下降、30手动快泄、40自动测试、50自动快泄
+     * @param actionCode 当前任务编码：0无任务、10手动上升、20手动下降、30手动快泄、40自动测试
      * @param runStateCode 0初始化、10待机、20启动中、25就绪、30运行、40暂停中、50暂停、60停止中、70停止、80完成、90故障、100急停
      */
     public synchronized void synchronizePlcFeedback(String pointCode, int modeCode,
@@ -370,8 +338,6 @@ public class ControlStateService {
         }
         if (modeCode == 0) {
             channels.values().forEach(MutableChannelState::clearControlPreservingRun);
-            globalAction = ControlDto.GlobalAction.IDLE;
-            globalPaused = false;
             return;
         }
         MutableChannelState channel = requireChannel(pointCode);
@@ -395,11 +361,6 @@ public class ControlStateService {
                 || plcRunState == ControlDto.PlcRunState.COMPLETED
                 || plcRunState == ControlDto.PlcRunState.FAULT
                 || plcRunState == ControlDto.PlcRunState.EMERGENCY_STOP;
-        globalAction = taskType == ControlDto.PlcTaskType.AUTO_RELEASE && !terminal
-                ? ControlDto.GlobalAction.AUTO_QUICK_RELEASE : ControlDto.GlobalAction.IDLE;
-        globalPaused = taskType == ControlDto.PlcTaskType.AUTO_RELEASE
-                && (plcRunState == ControlDto.PlcRunState.PAUSING
-                || plcRunState == ControlDto.PlcRunState.PAUSED);
         channel.manualStarted = mode == ControlDto.ControlMode.MANUAL
                 && (plcRunState == ControlDto.PlcRunState.READY
                 || plcRunState == ControlDto.PlcRunState.RUNNING
@@ -411,12 +372,17 @@ public class ControlStateService {
                 || plcRunState == ControlDto.PlcRunState.PAUSING
                 || plcRunState == ControlDto.PlcRunState.PAUSED);
         channel.action = terminal ? ControlDto.ChannelAction.IDLE : switch (taskType) {
-            case MANUAL_RISE -> ControlDto.ChannelAction.ASCENDING;
+            // PLC 的上升反馈共用任务码 10，仅保留本通道本次已确认的快顶标识。
+            case MANUAL_RISE -> channel.action == ControlDto.ChannelAction.MANUAL_QUICK_ASCEND
+                    ? channel.action : ControlDto.ChannelAction.ASCENDING;
             case MANUAL_FALL -> ControlDto.ChannelAction.DESCENDING;
             case MANUAL_RELEASE -> ControlDto.ChannelAction.MANUAL_QUICK_RELEASE;
             case AUTO_TEST -> ControlDto.ChannelAction.AUTO_TEST;
             default -> ControlDto.ChannelAction.IDLE;
         };
+        if (!channel.action.isAscent()) {
+            channel.targetDisplacementMm = null;
+        }
         channel.paused = channel.action != ControlDto.ChannelAction.IDLE
                 && (plcRunState == ControlDto.PlcRunState.PAUSING
                 || plcRunState == ControlDto.PlcRunState.PAUSED);
@@ -425,7 +391,7 @@ public class ControlStateService {
     private void requireMode(MutableChannelState channel, ControlDto.ChannelAction action) {
         ControlDto.ControlMode required = switch (action) {
             case AUTO_TEST -> ControlDto.ControlMode.AUTO;
-            case ASCENDING, DESCENDING, MANUAL_QUICK_RELEASE -> ControlDto.ControlMode.MANUAL;
+            case ASCENDING, DESCENDING, MANUAL_QUICK_ASCEND, MANUAL_QUICK_RELEASE -> ControlDto.ControlMode.MANUAL;
             case IDLE -> throw new IllegalArgumentException("不能启动 IDLE 动作");
         };
         if (channel.mode != required) {
@@ -454,8 +420,6 @@ public class ControlStateService {
     }
 
     private void resetChannels() {
-        globalAction = ControlDto.GlobalAction.IDLE;
-        globalPaused = false;
         channels.values().forEach(MutableChannelState::reset);
     }
 

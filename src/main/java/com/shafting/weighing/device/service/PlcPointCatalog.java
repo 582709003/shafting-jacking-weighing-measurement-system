@@ -22,8 +22,7 @@ public final class PlcPointCatalog {
             Map.entry(Control.PAUSE, "%DB100.DBX0.5:BOOL"),
             Map.entry(Control.ASCEND, "%DB100.DBX0.6:BOOL"),
             Map.entry(Control.DESCEND, "%DB100.DBX0.7:BOOL"),
-            Map.entry(Control.AUTO_TEST, "%DB100.DBX1.0:BOOL"),
-            Map.entry(Control.AUTO_QUICK_RELEASE, "%DB100.DBX1.1:BOOL")
+            Map.entry(Control.AUTO_TEST, "%DB100.DBX1.0:BOOL")
     );
 
     private static final Map<String, ChannelTags> CHANNELS = Map.of(
@@ -79,7 +78,7 @@ public final class PlcPointCatalog {
 
     /** 点位表中的控制按钮。 */
     public enum Control {
-        MANUAL, AUTO, QUICK_RELEASE, START, STOP, PAUSE, ASCEND, DESCEND, AUTO_TEST, AUTO_QUICK_RELEASE
+        MANUAL, AUTO, QUICK_RELEASE, START, STOP, PAUSE, ASCEND, DESCEND, AUTO_TEST
     }
 
     /** 单个测量点的通道值、实时值和设置参数地址。 */

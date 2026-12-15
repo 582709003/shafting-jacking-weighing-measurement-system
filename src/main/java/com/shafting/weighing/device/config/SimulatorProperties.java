@@ -24,8 +24,7 @@ public class SimulatorProperties {
     private long loweringMs = 8_000;
     /** 参数方案标准力为 0 时使用的模拟峰值力，单位 kN。 */
     private BigDecimal fallbackForceKn = new BigDecimal("180.0");
-    /** 仅用于生成模拟压力采样的峰值，单位 MPa，不作为业务停止条件。 */
-    /** 手动设备模拟动作期间显示的电机转速，单位 r/min。 */
+    /** 手动模拟按此基准转速（r/min）折算动作时长，显示值取当前通道的动作设定。 */
     private int manualMotorRpm = 800;
 
     public boolean isEnabled() {

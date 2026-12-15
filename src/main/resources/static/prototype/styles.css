@@ -155,16 +155,9 @@ main { padding: 24px 28px 36px; }
 .state-button.is-on { color: #fff; background: var(--green); border-color: var(--green); box-shadow: 0 0 0 3px rgba(47,133,90,.12); }
 .state-button:disabled { color: #758696; background: #edf1f3; border-color: #d6dde2; box-shadow: none; opacity: 1; }
 .manual-enable-button { width: 100%; margin-bottom: 10px; }
-.manual-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.manual-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
 .auto-control-actions { display: grid; gap: 8px; }
 .lifecycle-actions { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; margin-top: 8px; }
-.global-operation { display: grid; gap: 10px; margin: 12px 16px 0; padding: 13px 16px; border: 1px solid var(--line); border-left: 4px solid var(--hydraulic); background: #f8fafb; }
-.global-operation strong { margin-left: 10px; font-size: 15px; }
-.global-operation p { margin: 6px 0 0; color: var(--muted); font-size: 12px; }
-.global-operation-tag { padding: 3px 7px; color: var(--sea); border: 1px solid var(--hydraulic); font-size: 11px; }
-.global-operation > button { width: 100%; }
-.global-operation-controls { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-.global-operation-warning { margin: 18px 0 0; line-height: 1.7; }
 .action-button, .stop-button { min-height: 48px; padding: 0 8px; }
 .stop-button.is-off { color: #a62f2f; background: #fff; }
 .ghost.zeroed { color: #fff; background: var(--green); border-color: var(--green); }

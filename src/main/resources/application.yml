@@ -76,7 +76,6 @@ app:
       allowFall: ${PLC_ALLOW_FALL:}
       allowManualRelease: ${PLC_ALLOW_MANUAL_RELEASE:}
       allowAutoTest: ${PLC_ALLOW_AUTO_TEST:}
-      allowAutoRelease: ${PLC_ALLOW_AUTO_RELEASE:}
       allowPause: ${PLC_ALLOW_PAUSE:}
       allowResume: ${PLC_ALLOW_RESUME:}
       allowReset: ${PLC_ALLOW_RESET:}

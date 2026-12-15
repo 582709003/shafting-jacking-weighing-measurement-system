@@ -20,9 +20,9 @@ public final class ControlDto {
             @NotBlank String commandNo,
             /** 控制命令类型。 */
             @NotNull CommandType commandType,
-            /** 测量点编码；除纯全局停止命令外不允许为空。 */
+            /** 测量点编码；不允许为空。 */
             String pointCode,
-            /** 兼容旧客户端的目标位移；手动上升以数据库已保存值为准，其他命令为空。 */
+            /** 兼容旧客户端的目标位移；手动上升和快顶以数据库已保存值为准，其他命令为空。 */
             BigDecimal targetDisplacementMm,
             /** 使用的参数方案主键；为空时使用默认方案 1。 */
             @Positive Long configId) {
@@ -32,10 +32,6 @@ public final class ControlDto {
     public record ControlStateResponse(
             /** 是否因仍有未关闭报警而锁定。 */
             boolean alarmLocked,
-            /** 全局动作；IDLE 或 AUTO_QUICK_RELEASE。 */
-            GlobalAction globalAction,
-            /** 全局自动快泄是否暂停；没有全局动作时固定为 false。 */
-            boolean globalPaused,
             /** PLC 全局 RunState 编码 0、10、20、25、30、40、50、60、70、80、90、100；模拟器或未收到反馈时为空。 */
             Integer plcRunStateCode,
             /** 按页面顺序返回的六个通道状态。 */
@@ -46,12 +42,6 @@ public final class ControlDto {
             Map<String, Boolean> operationPermission,
             /** PLC 操作许可是否已完整读取且在有效期内。 */
             boolean plcPermissionFresh) {
-
-        /** 模拟器及既有内部调用使用的五字段状态构造。 */
-        public ControlStateResponse(boolean alarmLocked, GlobalAction globalAction, boolean globalPaused,
-                                    Integer plcRunStateCode, List<ChannelState> channels) {
-            this(alarmLocked, globalAction, globalPaused, plcRunStateCode, channels, false, Map.of(), false);
-        }
     }
 
     /** PLC 按钮操作许可的固定字段名；平台只读取，不计算设备互锁。 */
@@ -61,11 +51,10 @@ public final class ControlDto {
         /** 切换自动模式。 */ AUTO_MODE("allowAutoMode"),
         /** 启动。 */ START("allowStart"),
         /** 停止。 */ STOP("allowStop"),
-        /** 上升。 */ RISE("allowRise"),
+        /** 手动上升和快顶共用的许可。 */ RISE("allowRise"),
         /** 下降。 */ FALL("allowFall"),
         /** 手动快泄。 */ MANUAL_RELEASE("allowManualRelease"),
         /** 自动测试。 */ AUTO_TEST("allowAutoTest"),
-        /** 自动快泄。 */ AUTO_RELEASE("allowAutoRelease"),
         /** 暂停。 */ PAUSE("allowPause"),
         /** 继续。 */ RESUME("allowResume"),
         /** 故障复位。 */ RESET("allowReset"),
@@ -121,13 +110,13 @@ public final class ControlDto {
             ChannelAction action,
             /** 手动模式是否已经按下“启动”；停止动作不会清除此状态。 */
             boolean manualStarted,
-            /** 自动模式是否已经按下“启动”；自动测试和全通道快泄启动前必须为 true。 */
+            /** 自动模式是否已经按下“启动”；自动测试启动前必须为 true。 */
             boolean automaticStarted,
             /** 当前动作是否暂停；恢复时继续暂停前的 action。 */
             boolean paused,
-            /** 位移是否已清零且尚未被上升或自动测试消费。 */
+            /** 位移是否已清零且尚未被上升、快顶或自动测试消费。 */
             boolean zeroed,
-            /** 手动上升目标位移取轴系设置中的自动目标，单位 mm、精度 0.01；无目标时为空。 */
+            /** 手动上升和快顶目标位移取轴系设置中的自动目标，单位 mm、精度 0.01；无目标时为空。 */
             BigDecimal targetDisplacementMm,
             /** 当前关联的运行主键；没有已创建运行时为空。 */
             Long runId) {
@@ -151,28 +140,31 @@ public final class ControlDto {
         ASCENDING,
         /** 手动下降。 */
         DESCENDING,
+        /** 当前通道手动快顶。 */
+        MANUAL_QUICK_ASCEND,
         /** 当前通道手动快泄。 */
         MANUAL_QUICK_RELEASE,
         /** 自动测试；是否暂停由 paused 字段表示。 */
-        AUTO_TEST
-    }
+        AUTO_TEST;
 
-    /** 影响多个通道的动作。 */
-    public enum GlobalAction {
-        /** 没有全局动作。 */
-        IDLE,
-        /** 六个通道正在自动快泄。 */
-        AUTO_QUICK_RELEASE
+        /** 两种顶升动作均需清零并使用本通道自动目标位移。 */
+        public boolean isAscent() {
+            return this == ASCENDING || this == MANUAL_QUICK_ASCEND;
+        }
+
+        /** 快顶和快泄使用同一转速参数。 */
+        public boolean isQuick() {
+            return this == MANUAL_QUICK_ASCEND || this == MANUAL_QUICK_RELEASE;
+        }
     }
 
     /** PLC 全局 CurrentAction 点改为任务类型反馈；0 表示已启动但尚无业务任务。 */
     public enum PlcTaskType {
         /** 无任务。 */ NONE(0),
-        /** 手动上升。 */ MANUAL_RISE(10),
+        /** 手动上升和快顶共用的 PLC 反馈。 */ MANUAL_RISE(10),
         /** 手动下降。 */ MANUAL_FALL(20),
         /** 手动快泄。 */ MANUAL_RELEASE(30),
-        /** 自动测试。 */ AUTO_TEST(40),
-        /** 全通道自动快泄。 */ AUTO_RELEASE(50);
+        /** 自动测试。 */ AUTO_TEST(40);
 
         private final int code;
 
@@ -213,6 +205,8 @@ public final class ControlDto {
         MANUAL_ASCEND,
         /** 执行当前通道手动下降。 */
         MANUAL_DESCEND,
+        /** 按自动目标位移和快顶快泄速度执行手动快顶。 */
+        MANUAL_QUICK_ASCEND,
         /** 执行当前通道手动快泄。 */
         MANUAL_QUICK_RELEASE,
         /** 暂停当前通道手动动作。 */
@@ -223,8 +217,6 @@ public final class ControlDto {
         MANUAL_STOP,
         /** 启动指定通道自动测试。 */
         AUTO_TEST_START,
-        /** 启动六通道自动快泄。 */
-        AUTO_QUICK_RELEASE,
         /** 暂停当前自动动作。 */
         AUTO_PAUSE,
         /** 恢复当前暂停的自动动作。 */

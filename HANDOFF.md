@@ -1,5 +1,12 @@
 # 轴系顶升称重测量系统——上下文迁移交接
 
+## 2026-12-15 手动快顶替代全局自动快泄
+
+- 以本节为准。取消全部通道自动快泄及 `AllowAutoRelease`，现有操作许可共 13 项。停用任务码 50 和 `%DB100.DBX1.1`，保留 `RunState=50` 暂停。工作页手动区提供上升、下降、快顶、快泄。
+- `ControlCommandService.startManual` 按配置选择转速。`DeviceCommandGateway.writeManualConfiguration` 写入并核对转速，上升与快顶同时下发自动目标位移。快顶命令 `MANUAL_QUICK_ASCEND` 暂复用上升许可、脉冲和任务码 10，`ControlStateService` 保留本次快顶标识。模拟器按设定转速推送数据并模拟到位停止。
+- 本地开发库已执行 `database/phase-16-quick-motor-rpm.sql`，6 个通道的 `quick_motor_rpm` 均留空。其他既有库升级前先备份，再执行该脚本。启用快顶、快泄前在轴系设置中按通道填写经核定的正整数转速（r/min）。
+- 验证见 `src/test/java/com/shafting/weighing/control/ManualQuickActionTest.java`、`src/test/js/manual-quick-actions.test.js` 和 `docs/PROGRESS.md`。未改 TIA 工程。实机须确认共用点位、各动作实际转速、快顶到位自主停机并反馈 READY/NONE，详见 `docs/PLC与平台通讯接口整改清单.md` 的 T-04、T-06、T-07、T-16。
+
 ## 2026-12-14 本地日志配置
 
 - `src/main/resources/logback-spring.xml` 使 Maven/JAR 启动时同时写控制台和启动目录的 `logs/application.log`；`APP_LOG_DIR` 可指定目录，`PLC_LOG_LEVEL` 可临时开启 S7 客户端 DEBUG。按日期及 20 MB 轮转，保留 14 天、总量上限 1 GB。

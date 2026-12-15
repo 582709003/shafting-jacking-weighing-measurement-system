@@ -28,7 +28,7 @@ public class ControlController {
     /**
      * 工作页加载或命令完成后读取后端权威控制状态。
      *
-     * @return 报警锁定、全局动作及六个通道的模式、启动、暂停、清零和运行关联；所有登录角色可读
+     * @return 报警锁定、PLC 全局状态、操作许可及六个通道的模式、动作、启动、暂停、清零和运行关联，所有登录角色可读
      */
     @GetMapping("/state")
     public ControlDto.ControlStateResponse state() {
@@ -36,12 +36,12 @@ public class ControlController {
     }
 
     /**
-     * 处理工作页选轴、模式、清零、手动启动与动作、暂停继续、停止、自动测试和自动快泄命令。
+     * 处理工作页选轴、模式、清零、启动、手动上升/下降/快顶/快泄、暂停继续、停止和自动测试命令。
      *
      * <p>ADMIN、ENGINEER、OPERATOR 可调用，VIEWER 返回 403。参数或前置条件不满足返回
      * 400/409；响应始终是命令执行后的完整权威状态。</p>
      *
-     * @param request 命令号、命令类型、可选测量点、目标位移和参数方案
+     * @param request 命令号、命令类型、当前测量点和参数方案，手动上升与快顶均采用保存的自动目标位移
      * @param authentication 当前登录用户，用于任务创建和操作审计
      * @return 命令完成后的控制状态
      */
