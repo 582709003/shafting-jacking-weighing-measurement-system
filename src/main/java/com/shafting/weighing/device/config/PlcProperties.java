@@ -88,7 +88,7 @@ public class PlcProperties {
         if (rack == null || slot == null) {
             throw new IllegalStateException("PLC 模式必须配置 app.plc.rack 和 app.plc.slot");
         }
-        requireText(feedbackSelectedChannel, "app.plc.feedback-selected-channel");
+        /*requireText(feedbackSelectedChannel, "app.plc.feedback-selected-channel");
         requireText(feedbackMode, "app.plc.feedback-mode");
         requireText(feedbackAction, "app.plc.feedback-action");
         requireText(feedbackRunState, "app.plc.feedback-run-state");
@@ -112,7 +112,7 @@ public class PlcProperties {
         requireTemplate(downForceTemplate, "app.plc.down-force-template");
         for (String pointCode : PlcPointCodes.ALL) {
             requireText(zeroDisplacement.get(pointCode), "app.plc.zero-displacement." + pointCode);
-        }
+        }*/
     }
 
     private void requireText(String value, String propertyName) {

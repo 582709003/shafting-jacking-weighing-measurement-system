@@ -60,7 +60,18 @@ public class OperationAuditService {
         this.spoolDirectory = Path.of(spoolDirectory);
     }
 
-    /** 开始一次人工操作；普通命令的初始审计必须先于 PLC 写入提交。 */
+    /**
+     * 开始一次人工操作；普通命令的初始审计必须先于 PLC 写入提交。
+     *
+     * capture 是人工操作的审计包装入口：它先建立操作记录，再执行传入的 action，最后记录执行结果。审计使用独立事务，因此业务操作失败时，已写入的审计记录仍会保留。
+     * 执行顺序如下：
+     * 1. 如果当前线程已有审计上下文，直接执行 action，把嵌套操作归入同一次审计。
+     * 2. 查询操作人，生成唯一事件号，先写入 PENDING。普通命令若此时无法审计，返回 503，设备指令不下发。
+     * 3. 执行 action。设备写入前，beforeWrite 会将审计更新为 DISPATCHING，并收集读写步骤。
+     * 4. 成功则记 SUCCESS；失败则根据进度记 REJECTED（尚未下发）、FAILED（已进入下发流程）或 UNCONFIRMED（已尝试发送脉冲），然后将原异常继续抛出。
+     * 5. 最终审计写库失败时，尝试写本地补偿文件，之后由定时任务回灌。
+     *  safetyStop 对应停止命令的安全例外：即使查询操作人或初始审计写库失败，仍继续尝试停止，并补偿审计。方法结束时会清除线程中的审计上下文，避免影响下一次请求。
+     * */
     public <T> T capture(String username, String module, String operation, Long businessId,
                          String source, String pointCode, String requestId, boolean safetyStop,
                          Supplier<T> action) {

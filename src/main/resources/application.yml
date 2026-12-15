@@ -1,98 +1,175 @@
+# ${环境变量:默认值}：优先使用环境变量；PLC 点位留空时须由现场配置提供。
 spring:
   application:
+    # Spring 应用名称，用于标识当前服务。
     name: shafting-jacking-weighing-system
   datasource:
+    # MySQL 连接地址及数据库名称。
     url: ${MYSQL_URL:jdbc:mysql://127.0.0.1:3306/shafting_weighing?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai}
+    # MySQL 登录用户名。
     username: ${MYSQL_USERNAME:root}
+    # MySQL 登录密码。
     password: ${MYSQL_PASSWORD:582709}
   sql:
     init:
+      # 始终启用 Spring SQL 初始化。
       mode: always
+      # SQL 初始化脚本的字符编码。
       encoding: UTF-8
   data:
     redis:
+      # Redis 服务器地址，用于运行状态缓存等数据。
       host: ${REDIS_HOST:127.0.0.1}
+      # Redis 服务端口。
       port: ${REDIS_PORT:6379}
 
 mybatis-plus:
   configuration:
+    # 将数据库下划线字段映射为 Java 驼峰属性。
     map-underscore-to-camel-case: true
   global-config:
     db-config:
+      # 逻辑删除标记对应的实体字段。
       logic-delete-field: deleted
+      # 已逻辑删除的字段值。
       logic-delete-value: 1
+      # 未逻辑删除的字段值。
       logic-not-delete-value: 0
 
 server:
+  # HTTP 服务监听端口。
   port: ${SERVER_PORT:8080}
   servlet:
     session:
+      # 登录会话超时时间，单位分钟。
       timeout: 720m
 
 app:
   audit:
+    # 审计记录写入数据库失败时的本地暂存目录，供后续回灌。
     spool-directory: ${AUDIT_SPOOL_DIR:${user.home}/.shafting-weighing/audit-spool}
   bootstrap:
+    # 首次创建管理员账号时使用的初始密码。
     admin-password: ${ADMIN_INITIAL_PASSWORD:Admin@123}
   plc:
+    # 设备运行模式：SIMULATOR 为模拟器，PLC 为现场设备。
     mode: ${DEVICE_MODE:SIMULATOR}
+    # PLC 的 IPv4 地址，PLC 模式必填。
     host: ${PLC_HOST:}
+    # PLC 的 COTP 机架号，PLC 模式必填。
     rack: ${PLC_RACK:}
+    # PLC 的 COTP 槽号，PLC 模式必填。
     slot: ${PLC_SLOT:}
+    # 建立 PLC 连接的超时时间，单位毫秒。
     connect-timeout-ms: ${PLC_CONNECT_TIMEOUT_MS:3000}
+    # 单次 PLC 读取的超时时间，单位毫秒。
     read-timeout-ms: ${PLC_READ_TIMEOUT_MS:3000}
+    # 单次 PLC 写入的超时时间，单位毫秒。
     write-timeout-ms: ${PLC_WRITE_TIMEOUT_MS:3000}
+    # 等待 PLC 命令状态反馈的最长时间，单位毫秒。
     feedback-timeout-ms: ${PLC_FEEDBACK_TIMEOUT_MS:3000}
+    # PLC 状态与传感器读数的轮询周期，单位毫秒。
     poll-interval-ms: ${PLC_POLL_INTERVAL_MS:200}
+    # PLC BOOL 命令脉冲保持时间，单位毫秒。
     pulse-ms: ${PLC_PULSE_MS:200}
+    # 当前选中通道的 INT 反馈点地址。
     feedback-selected-channel: ${PLC_FEEDBACK_SELECTED_CHANNEL:}
+    # 当前控制模式的 INT 反馈点地址。
     feedback-mode: ${PLC_FEEDBACK_MODE:}
+    # 当前动作任务码的 INT 反馈点地址。
     feedback-action: ${PLC_FEEDBACK_ACTION:}
+    # 全局运行状态码的 INT 反馈点地址。
     feedback-run-state: ${PLC_FEEDBACK_RUN_STATE:}
+    # 自动测试流程阶段的 INT 反馈点地址。
     feedback-process-stage: ${PLC_FEEDBACK_PROCESS_STAGE:}
+    # PLC 故障编码的 INT 反馈点地址。
     feedback-fault-code: ${PLC_FEEDBACK_FAULT_CODE:}
+    # 平台写入自动测试任务编号的 STRING 点地址。
     task-no-request: ${PLC_TASK_NO_REQUEST:}
+    # PLC 锁存并回显当前批次任务编号的 STRING 点地址。
     task-no-feedback: ${PLC_TASK_NO_FEEDBACK:}
+    # PLC 锁存当前批次通道的 INT 点地址。
     batch-channel: ${PLC_BATCH_CHANNEL:}
+    # 上升样本数组有效条数的 INT 点地址。
     up-valid-count: ${PLC_UP_VALID_COUNT:}
+    # 下降样本数组有效条数的 INT 点地址。
     down-valid-count: ${PLC_DOWN_VALID_COUNT:}
+    # 平台写入已确认批次任务编号的 STRING 点地址。
     ack-task-no: ${PLC_ACK_TASK_NO:}
+    # 平台写入已持久化最高连续样本序号的 DINT 点地址。
     ack-sequence: ${PLC_ACK_SEQUENCE:}
+    # 上升样本序号的 DINT 地址模板，{index} 为样本索引。
     up-sequence-template: ${PLC_UP_SEQUENCE_TEMPLATE:}
+    # 上升样本位移的 REAL 地址模板，单位 mm，{index} 为样本索引。
     up-displacement-template: ${PLC_UP_DISPLACEMENT_TEMPLATE:}
+    # 上升样本顶升力的 REAL 地址模板，单位 kN，{index} 为样本索引。
     up-force-template: ${PLC_UP_FORCE_TEMPLATE:}
+    # 下降样本序号的 DINT 地址模板，{index} 为样本索引。
     down-sequence-template: ${PLC_DOWN_SEQUENCE_TEMPLATE:}
+    # 下降样本位移的 REAL 地址模板，单位 mm，{index} 为样本索引。
     down-displacement-template: ${PLC_DOWN_DISPLACEMENT_TEMPLATE:}
+    # 下降样本顶升力的 REAL 地址模板，单位 kN，{index} 为样本索引。
     down-force-template: ${PLC_DOWN_FORCE_TEMPLATE:}
+    # 定向复位报警时写入报警编号的 INT 点地址。
     alarm-reset-target: ${PLC_ALARM_RESET_TARGET:}
+    # 触发定向报警复位的 BOOL 脉冲点地址。
     alarm-reset-pulse: ${PLC_ALARM_RESET_PULSE:}
+    # 各控制操作对应的 PLC 只读 BOOL 许可点地址。
     operation-permission:
+      # 是否允许切换轴系通道。
       allowSelectAxis: ${PLC_ALLOW_SELECT_AXIS:}
+      # 是否允许接通手动模式。
       allowManualMode: ${PLC_ALLOW_MANUAL_MODE:}
+      # 是否允许接通自动模式。
       allowAutoMode: ${PLC_ALLOW_AUTO_MODE:}
+      # 是否允许启动控制。
       allowStart: ${PLC_ALLOW_START:}
+      # 是否允许停止控制。
       allowStop: ${PLC_ALLOW_STOP:}
+      # 是否允许手动上升；快顶复用此许可。
       allowRise: ${PLC_ALLOW_RISE:}
+      # 是否允许手动下降。
       allowFall: ${PLC_ALLOW_FALL:}
+      # 是否允许当前通道手动快泄。
       allowManualRelease: ${PLC_ALLOW_MANUAL_RELEASE:}
+      # 是否允许启动自动测试。
       allowAutoTest: ${PLC_ALLOW_AUTO_TEST:}
+      # 是否允许暂停当前任务。
       allowPause: ${PLC_ALLOW_PAUSE:}
+      # 是否允许继续当前任务。
       allowResume: ${PLC_ALLOW_RESUME:}
+      # 是否允许执行故障复位。
       allowReset: ${PLC_ALLOW_RESET:}
+      # 是否允许将当前通道位移清零。
       allowZero: ${PLC_ALLOW_ZERO:}
+    # 六个通道各自的位移清零 BOOL 命令点地址。
     zero-displacement:
+      # 尾轴位移清零点。
       TAIL_SHAFT: ${PLC_ZERO_TAIL_SHAFT:}
+      # 中间轴 1 位移清零点。
       INTERMEDIATE_1: ${PLC_ZERO_INTERMEDIATE_1:}
+      # 中间轴 2 位移清零点。
       INTERMEDIATE_2: ${PLC_ZERO_INTERMEDIATE_2:}
+      # 飞轮位移清零点。
       FLYWHEEL: ${PLC_ZERO_FLYWHEEL:}
+      # 1# 主机位移清零点。
       MAIN_ENGINE_1: ${PLC_ZERO_MAIN_ENGINE_1:}
+      # 2# 主机位移清零点。
       MAIN_ENGINE_2: ${PLC_ZERO_MAIN_ENGINE_2:}
   simulator:
+    # 是否运行定时设备模拟流程。
     enabled: ${SIMULATOR_ENABLED:true}
+    # 是否生成手动动作的模拟实时读数。
     manual-enabled: ${MANUAL_SIMULATOR_ENABLED:true}
+    # 模拟采样和实时推送周期，单位毫秒。
     interval-ms: ${SIMULATOR_INTERVAL_MS:500}
+    # 自动测试启动检查阶段的模拟时长，单位毫秒。
     precheck-ms: ${SIMULATOR_PRECHECK_MS:1000}
+    # 自动测试顶升阶段的模拟时长，单位毫秒。
     lifting-ms: ${SIMULATOR_LIFTING_MS:8000}
+    # 自动测试下降阶段的模拟时长，单位毫秒。
     lowering-ms: ${SIMULATOR_LOWERING_MS:8000}
+    # 参数方案标准力为 0 时使用的模拟峰值力，单位 kN。
     fallback-force-kn: ${SIMULATOR_FALLBACK_FORCE_KN:180.0}
+    # 手动模拟动作时长的基准转速，单位 r/min；展示转速取通道设定。
     manual-motor-rpm: ${MANUAL_SIMULATOR_MOTOR_RPM:800}

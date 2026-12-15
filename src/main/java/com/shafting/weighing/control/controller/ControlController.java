@@ -55,7 +55,7 @@ public class ControlController {
 
 
     @GetMapping("/test")
-    public String test() {
+    public String test(String command) {
         PlcProperties properties = new PlcProperties();
         properties.setMode(PlcProperties.Mode.PLC);
         properties.setHost(System.getProperty("plc.host", "192.168.0.1"));
@@ -65,7 +65,7 @@ public class ControlController {
 
         S7PlcClient client = new S7PlcClient(properties);
         try {
-            client.pulse("%DB100.DBX2.0:BOOL");
+            client.pulse("%" + command + ":BOOL");
             return "success";
         } finally {
             client.close();

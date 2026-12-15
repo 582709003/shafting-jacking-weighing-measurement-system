@@ -95,13 +95,15 @@ public class ControlCommandService {
     }
 
     /**
-     * 先独立提交人工操作审计，再串行执行控制命令；停止在审计不可用时仍优先发送。
+     * 工作页控制命令的统一入口：记录独立审计，再将命令交给串行控制流程。
+     * 普通命令在审计不可用时不触设备；停止命令为安全例外，仍尝试执行并补偿审计。
      *
-     * @param request 页面提交的统一命令
-     * @param username 当前登录账号
-     * @return 命令完成后的控制状态
+     * @param request 页面提交的命令、通道及幂等命令号
+     * @param username 当前登录账号，用于审计和自动任务归属
+     * @return 命令执行并同步报警后的控制状态
      */
     public ControlDto.ControlStateResponse execute(ControlDto.CommandRequest request, String username) {
+        // 停止命令既可绕过普通审计失败阻断，也可在其他命令等待 PLC 应答时抢先发出脉冲。
         boolean stop = request.commandType() == ControlDto.CommandType.MANUAL_STOP
                 || request.commandType() == ControlDto.CommandType.AUTO_STOP;
         return auditService.capture(username, "CONTROL", request.commandType().name(), null,
@@ -109,6 +111,7 @@ public class ControlCommandService {
                 stop, () -> executeWithLock(request, username, stop));
     }
 
+    /** 串行化命令和报警停机，避免并发请求同时改变通道状态或交错下发设备指令。 */
     private ControlDto.ControlStateResponse executeWithLock(ControlDto.CommandRequest request, String username,
                                                              boolean stop) {
         if (!commandLock.tryLock()) {
@@ -125,9 +128,11 @@ public class ControlCommandService {
         }
     }
 
+    /** 在持锁状态下完成联锁校验和命令分派；普通命令失败时不进入对应设备动作。 */
     private ControlDto.ControlStateResponse executeLocked(ControlDto.CommandRequest request, String username) {
         boolean stop = request.commandType() == ControlDto.CommandType.MANUAL_STOP
                 || request.commandType() == ControlDto.CommandType.AUTO_STOP;
+        // 每次发命令前重新查数据库，覆盖其他入口直接入库但尚未同步到内存的报警。
         if (!stop && alarmEventMapper.countOpenAlarms() > 0) {
             if (!stateService.snapshot().alarmLocked()) {
                 emergencyStopLocked("ACTIVE_ALARM");
@@ -136,6 +141,7 @@ public class ControlCommandService {
         }
         if (plcProperties.isPlcMode()) {
             Integer stateCode = stateService.snapshot().plcRunStateCode();
+            // 现场状态未知或处于故障、急停、切换过渡期时禁止普通操作；停止始终保留入口。
             if (stateCode == null && !stop) {
                 throw conflict("PLC 状态尚未同步，不能下发控制命令");
             }
@@ -151,6 +157,7 @@ public class ControlCommandService {
                 checkPlcPermissions(request.commandType());
             }
         }
+        // 未指定方案时使用当前约定的默认方案；动作方法仍按通道查找并校验具体参数。
         Long configId = request.configId() == null ? DEFAULT_CONFIG_ID : request.configId();
         switch (request.commandType()) {
             case SELECT_AXIS -> selectAxis(requirePointCode(request));
@@ -187,6 +194,7 @@ public class ControlCommandService {
         return state();
     }
 
+    /** 将页面命令映射为 PLC 操作许可；缺失、过期或为假时由状态服务拒绝下发。 */
     private void checkPlcPermissions(ControlDto.CommandType command) {
         List<ControlDto.PlcPermission> required = switch (command) {
             case SELECT_AXIS -> List.of(ControlDto.PlcPermission.SELECT_AXIS);
@@ -202,7 +210,7 @@ public class ControlCommandService {
             case AUTO_TEST_START -> List.of(ControlDto.PlcPermission.AUTO_TEST);
             case MANUAL_PAUSE, AUTO_PAUSE -> List.of(ControlDto.PlcPermission.PAUSE);
             case MANUAL_RESUME, AUTO_RESUME -> List.of(ControlDto.PlcPermission.RESUME);
-            case MANUAL_STOP, AUTO_STOP -> List.of();
+            case MANUAL_STOP, AUTO_STOP -> List.of(); // 停止不依赖 PLC 普通操作许可。
         };
         required.forEach(stateService::requirePlcPermission);
     }
@@ -217,6 +225,7 @@ public class ControlCommandService {
         }
     }
 
+    /** 报警停机的持锁实现：先尽力停设备，再结束运行并锁定所有控制入口。 */
     private void emergencyStopLocked(String alarmCode) {
         if (plcProperties.isPlcMode()) {
             String activePointCode = stateService.activePointCode();
@@ -247,11 +256,13 @@ public class ControlCommandService {
         }
     }
 
+    /** 待机切换通道时先校验控制状态，再等待设备确认所选通道。 */
     private void selectAxis(String pointCode) {
         stateService.assertSelectAxisAllowed(pointCode);
         deviceGateway.selectAxis(pointCode);
     }
 
+    /** 接通模式前处理上次遗留运行，设备确认后才更新页面控制状态。 */
     private void connectMode(String pointCode, ControlDto.ControlMode mode) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         if (channel.mode() != mode && channel.action() == ControlDto.ChannelAction.IDLE
@@ -264,6 +275,7 @@ public class ControlCommandService {
         stateService.connectMode(pointCode, mode);
     }
 
+    /** 断开模式时先停当前动作和关联运行，设备断开成功后再清理控制状态。 */
     private void disconnectMode(String pointCode, ControlDto.ControlMode mode) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         stateService.assertDisconnectModeAllowed(pointCode, mode);
@@ -295,7 +307,11 @@ public class ControlCommandService {
         stateService.startAutomatic(pointCode);
     }
 
-    /** 手动动作只使用当前通道已保存的参数，设备确认后消费本次顶升清零标记。 */
+    /**
+     * 手动动作读取当前通道已保存参数；上升与快顶使用自动目标位移，快动作使用独立转速。
+     * PLC 先写入并回读参数，再复核状态与许可，设备确认动作后才更新页面状态。
+     * 模拟器先占用通道状态；启动失败时撤销该状态，避免页面卡在运行中。
+     */
     private void startManual(ControlDto.CommandRequest request, Long configId,
                              ControlDto.ChannelAction action) {
         String pointCode = requirePointCode(request);
@@ -325,6 +341,7 @@ public class ControlCommandService {
         }
     }
 
+    /** 手动动作到 PLC 原子命令的映射；快顶复用上升脉冲，快泄只作用于当前通道。 */
     private void sendManualPlcAction(String pointCode, ControlDto.ChannelAction action) {
         switch (action) {
             case ASCENDING, MANUAL_QUICK_ASCEND -> deviceGateway.sendAscending(pointCode);
@@ -334,6 +351,7 @@ public class ControlCommandService {
         }
     }
 
+    /** 只停止当前通道正在执行的手动动作；设备停止后清理页面运行状态。 */
     private void stopManual(String pointCode) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         boolean manualAction = channel.action().isAscent()
@@ -350,6 +368,7 @@ public class ControlCommandService {
         stateService.finishAction(pointCode, null);
     }
 
+    /** 确认手动动作正在运行，设备暂停成功后才标记通道暂停。 */
     private void pauseManual(String pointCode) {
         requireManualAction(pointCode, false);
         if (plcProperties.isPlcMode()) {
@@ -360,6 +379,7 @@ public class ControlCommandService {
         stateService.pauseChannelAction(pointCode);
     }
 
+    /** 确认手动动作已暂停，设备继续成功后才恢复通道运行状态。 */
     private void resumeManual(String pointCode) {
         requireManualAction(pointCode, true);
         if (plcProperties.isPlcMode()) {
@@ -370,6 +390,7 @@ public class ControlCommandService {
         stateService.resumeChannelAction(pointCode);
     }
 
+    /** 校验当前通道存在指定暂停状态的手动动作，避免暂停或继续作用于错误任务。 */
     private ControlDto.ChannelState requireManualAction(String pointCode, boolean paused) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         boolean manualAction = channel.action().isAscent()
@@ -381,6 +402,10 @@ public class ControlCommandService {
         return channel;
     }
 
+    /**
+     * 自动测试先校验并下发通道参数，再创建持久化任务并启动运行。
+     * PLC 模式的自动时序由设备执行；任务创建后若启动失败，记录失败状态并释放通道。
+     */
     private void startAutoTest(ControlDto.CommandRequest request, Long configId, String username) {
         String pointCode = requirePointCode(request);
         MeasurementPoint point = requirePoint(pointCode);
@@ -414,6 +439,7 @@ public class ControlCommandService {
         }
     }
 
+    /** 确认通道关联着指定暂停状态的自动运行，供暂停和继续命令复用。 */
     private ControlDto.ChannelState requireAutoRun(String pointCode, boolean paused) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         if (channel.action() != ControlDto.ChannelAction.AUTO_TEST
@@ -423,18 +449,21 @@ public class ControlCommandService {
         return channel;
     }
 
+    /** 先由任务服务持久化并转发暂停命令，成功后同步控制面板状态。 */
     private void pauseAutomatic(String pointCode, String commandNo) {
         ControlDto.ChannelState channel = requireAutoRun(pointCode, false);
         taskService.command(channel.runId(), new TaskDto.CommandRequest(commandNo, TaskDto.CommandType.PAUSE));
         stateService.pauseChannelAction(pointCode);
     }
 
+    /** 先由任务服务持久化并转发继续命令，成功后同步控制面板状态。 */
     private void resumeAutomatic(String pointCode, String commandNo) {
         ControlDto.ChannelState channel = requireAutoRun(pointCode, true);
         taskService.command(channel.runId(), new TaskDto.CommandRequest(commandNo, TaskDto.CommandType.RESUME));
         stateService.resumeChannelAction(pointCode);
     }
 
+    /** 只停止当前通道关联的自动运行；任务服务确认后结束页面动作。 */
     private void stopAutomatic(String pointCode, String commandNo) {
         ControlDto.ChannelState channel = stateService.channel(pointCode);
         if (channel.mode() != ControlDto.ControlMode.AUTO
@@ -445,6 +474,7 @@ public class ControlCommandService {
         stateService.finishAction(pointCode, channel.runId());
     }
 
+    /** 手动上升和快顶要求正的自动目标位移，并按 PLC 参数精度保留两位小数。 */
     private BigDecimal validateAscent(BigDecimal target) {
         if (target == null || target.signum() <= 0) {
             throw conflict("请先在轴系设置中配置大于 0 mm 的自动目标位移");
@@ -452,6 +482,10 @@ public class ControlCommandService {
         return target.setScale(2, java.math.RoundingMode.HALF_UP);
     }
 
+    /**
+     * 从已保存的通道参数构造 PLC 自动测试参数；缺项或压力间隔超出 INT 正整数范围时拒绝启动。
+     * 标准力和顶升系数在此校验，实际下发项为目标位移、转速、压力间隔和保持时间。
+     */
     private DeviceCommandGateway.AutomaticConfiguration automaticConfiguration(TestConfigPoint config) {
         if (config.getStandardForce() == null || config.getStandardForce().signum() <= 0
                 || config.getJackingCoefficient() == null || config.getJackingCoefficient().signum() <= 0
@@ -475,6 +509,7 @@ public class ControlCommandService {
                 BigDecimal.valueOf(config.getHoldSeconds()));
     }
 
+    /** 按方案和测量点取得本次动作参数，缺失时返回请求参数错误。 */
     private TestConfigPoint requireConfigPoint(Long configId, Long pointId) {
         TestConfigPoint config = configPointMapper.selectOne(Wrappers.<TestConfigPoint>lambdaQuery()
                 .eq(TestConfigPoint::getConfigId, configId)
@@ -485,6 +520,7 @@ public class ControlCommandService {
         return config;
     }
 
+    /** 只允许对仍启用的测量点执行控制命令。 */
     private MeasurementPoint requirePoint(String pointCode) {
         MeasurementPoint point = pointMapper.selectOne(Wrappers.<MeasurementPoint>lambdaQuery()
                 .eq(MeasurementPoint::getPointCode, pointCode)
@@ -495,6 +531,7 @@ public class ControlCommandService {
         return point;
     }
 
+    /** 通道级命令必须明确指定测量点，避免将空通道传给设备层。 */
     private String requirePointCode(ControlDto.CommandRequest request) {
         if (request.pointCode() == null || request.pointCode().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该命令必须指定测量点");
@@ -502,6 +539,7 @@ public class ControlCommandService {
         return request.pointCode();
     }
 
+    /** 报警停机时按运行号去重停止已关联任务，保留故障编码用于事后追溯。 */
     private void stopAllRuns(String faultCode) {
         stateService.snapshot().channels().stream()
                 .map(ControlDto.ChannelState::runId)
@@ -510,6 +548,7 @@ public class ControlCommandService {
                 .forEach(runId -> taskService.forceStop(runId, faultCode));
     }
 
+    /** 将当前控制状态不允许的操作统一返回 HTTP 409。 */
     private ResponseStatusException conflict(String message) {
         return new ResponseStatusException(HttpStatus.CONFLICT, message);
     }
