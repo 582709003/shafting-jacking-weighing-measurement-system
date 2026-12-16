@@ -46,7 +46,7 @@
                 <section class="panel readings-panel">
                     <div class="panel-head"><div><p>当前测量</p><h2>尾轴实时数据</h2></div><button class="ghost" id="zeroDisplacementButton">本通道位移清零</button></div>
                     <div class="reading-grid">
-                        <article><span>顶升距离</span><strong data-reading="displacement">0.00</strong><small>mm</small></article>
+                        <article><span>顶升距离</span><strong data-reading="displacement">0</strong><small>丝</small></article>
                         <article class="accent"><span>顶升力</span><strong data-reading="force">0.0</strong><small>kN</small></article>
                         <article><span>电机转速</span><strong data-reading="rpm">0</strong><small>r/min</small></article>
                     </div>
@@ -173,7 +173,7 @@
                         <article><span>偏差量</span><strong id="deviationResult">--</strong><small>kN</small></article>
                         <article><span>偏差率</span><strong id="deviationRateResult">--</strong><small>%</small></article>
                         <article id="adjustmentCoefficientCard" hidden><span>调整系数 · 仅管理员</span><div class="coefficient-editor"><input id="adjustmentCoefficientResult" type="number" min="0.0001" step="0.0001" aria-label="调整系数"><button id="saveAdjustmentCoefficientButton" type="button">保存</button></div><small>—</small></article>
-                        <article><span>调整量</span><strong id="adjustmentAmountResult">待确认</strong><small>mm</small></article>
+                        <article><span>调整量</span><strong id="adjustmentAmountResult">待确认</strong><small>丝</small></article>
                     </div>
                 </section>
                 <aside class="panel result-guidance">
@@ -195,8 +195,8 @@
                 <small id="shaftCurveTaskMeta">选择任务后显示该次原始采样与曲线</small>
             </section>
             <div class="curve-workbench">
-                <section class="panel data-table-panel"><div class="panel-head"><div><p>已完成任务原始采样</p><h2 id="curveTableTitle">尾轴升降数据</h2></div><button class="ghost" id="exportCurveCsvButton" disabled>导出 CSV</button></div><table class="data-table"><thead><tr><th>序号</th><th>上升位移</th><th>上升力</th><th>下降位移</th><th>下降力</th></tr></thead><tbody id="curveDataBody"></tbody></table></section>
-                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>拖动或精确调整拟合线端点</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整，选中端点后可用方向键微调</span></div><div class="curve-chart" id="shaftCurveChart"></div><form class="curve-endpoint-editor" data-chart-editor="shaftCurveChart" hidden><strong data-endpoint-name>请选择拟合线端点</strong><label>顶升力 <input data-endpoint-force type="text" inputmode="decimal" aria-label="端点顶升力，单位 kN" disabled> kN</label><label>位移 <input data-endpoint-displacement type="text" inputmode="decimal" aria-label="端点位移，单位 mm" disabled> mm</label><button class="secondary" type="submit" disabled>应用坐标</button><span class="curve-step-tip">方向键：左右 0.1 kN，上下 0.01 mm；Shift ×10</span><small data-endpoint-error role="alert" hidden></small></form><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
+                <section class="panel data-table-panel"><div class="panel-head"><div><p>已完成任务原始采样</p><h2 id="curveTableTitle">尾轴升降数据</h2></div><button class="ghost" id="exportCurveCsvButton" disabled>导出 CSV</button></div><table class="data-table"><thead><tr><th>序号</th><th>上升位移(丝)</th><th>上升力</th><th>下降位移(丝)</th><th>下降力</th></tr></thead><tbody id="curveDataBody"></tbody></table></section>
+                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>拖动或精确调整拟合线端点</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整，选中端点后可用方向键微调</span></div><div class="curve-chart" id="shaftCurveChart"></div><form class="curve-endpoint-editor" data-chart-editor="shaftCurveChart" hidden><strong data-endpoint-name>请选择拟合线端点</strong><label>顶升力 <input data-endpoint-force type="text" inputmode="decimal" aria-label="端点顶升力，单位 kN" disabled> kN</label><label>位移 <input data-endpoint-displacement type="text" inputmode="numeric" aria-label="端点位移，单位 丝" disabled> 丝</label><button class="secondary" type="submit" disabled>应用坐标</button><span class="curve-step-tip">方向键：左右 0.1 kN，上下 1 丝；Shift ×10</span><small data-endpoint-error role="alert" hidden></small></form><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
             </div>
         </section>
 
@@ -210,8 +210,8 @@
                 <small id="mainCurveTaskMeta">选择任务后显示该次原始采样与曲线</small>
             </section>
             <div class="curve-workbench">
-                <section class="panel data-table-panel"><div class="panel-head"><div><p>已完成任务原始采样</p><h2 id="mainCurveTableTitle">1# 升降数据</h2></div></div><table class="data-table"><thead><tr><th>序号</th><th>上升位移</th><th>上升力</th><th>下降位移</th><th>下降力</th></tr></thead><tbody class="shared-data-body"></tbody></table></section>
-                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>1# 顶升力—位移</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整，选中端点后可用方向键微调</span></div><div class="curve-chart" id="mainCurveChart"></div><form class="curve-endpoint-editor" data-chart-editor="mainCurveChart" hidden><strong data-endpoint-name>请选择拟合线端点</strong><label>顶升力 <input data-endpoint-force type="text" inputmode="decimal" aria-label="端点顶升力，单位 kN" disabled> kN</label><label>位移 <input data-endpoint-displacement type="text" inputmode="decimal" aria-label="端点位移，单位 mm" disabled> mm</label><button class="secondary" type="submit" disabled>应用坐标</button><span class="curve-step-tip">方向键：左右 0.1 kN，上下 0.01 mm；Shift ×10</span><small data-endpoint-error role="alert" hidden></small></form><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
+                <section class="panel data-table-panel"><div class="panel-head"><div><p>已完成任务原始采样</p><h2 id="mainCurveTableTitle">1# 升降数据</h2></div></div><table class="data-table"><thead><tr><th>序号</th><th>上升位移(丝)</th><th>上升力</th><th>下降位移(丝)</th><th>下降力</th></tr></thead><tbody class="shared-data-body"></tbody></table></section>
+                <section class="panel chart-panel"><div class="panel-head"><div><p>交互曲线</p><h2>1# 顶升力—位移</h2></div><span class="drag-tip">● 采样点平滑显示 · 上端点可上下左右拖动 · 下端点仅可左右拖动 · 仅管理员可调整，选中端点后可用方向键微调</span></div><div class="curve-chart" id="mainCurveChart"></div><form class="curve-endpoint-editor" data-chart-editor="mainCurveChart" hidden><strong data-endpoint-name>请选择拟合线端点</strong><label>顶升力 <input data-endpoint-force type="text" inputmode="decimal" aria-label="端点顶升力，单位 kN" disabled> kN</label><label>位移 <input data-endpoint-displacement type="text" inputmode="numeric" aria-label="端点位移，单位 丝" disabled> 丝</label><button class="secondary" type="submit" disabled>应用坐标</button><span class="curve-step-tip">方向键：左右 0.1 kN，上下 1 丝；Shift ×10</span><small data-endpoint-error role="alert" hidden></small></form><div class="fit-results"><span>P降 <b data-fit="down">--</b> kN</span><span>P升 <b data-fit="up">--</b> kN</span><span class="final">P <b data-fit="mean">--</b> kN</span></div></section>
             </div>
         </section>
 

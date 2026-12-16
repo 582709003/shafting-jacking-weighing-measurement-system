@@ -20,7 +20,7 @@ const parameterRows = [
     ["标准值", "kN", "standardForce", "0.01"],
     ["总值", "kN", "totalValue", "0.01"],
     ["顶升系数", "", "jackingCoefficient", "0.0001"],
-    ["自动目标位移", "mm", "maxDisplacement", "0.01"],
+    ["自动目标位移", "丝", "maxDisplacement", "1"],
     ["顶升速度", "r/min", "motorRpm", "1"],
     ["快顶快泄速度", "r/min", "quickMotorRpm", "1"],
     ["压力间隔", "MPa", "pressureIntervalMpa", "1"],
@@ -31,6 +31,9 @@ let curveMaximumDisplacement = 0;
 
 const q = (selector, root = document) => root.querySelector(selector);
 const qa = (selector, root = document) => [...root.querySelectorAll(selector)];
+// 页面以丝输入和显示位移；接口、数据库及 PLC 仍以 mm 传输，1 丝 = 0.01 mm。
+function mmToSi(value) { return Math.round(Number(value) * 100); }
+function siToMm(value) { return Number(value) / 100; }
 const rawFetch = window.fetch.bind(window);
 
 async function apiFetch(...args) {
@@ -129,7 +132,7 @@ function renderSettingsForm() {
         maxDisplacement: 0, motorRpm: 0, quickMotorRpm: "", pressureIntervalMpa: 1, holdSeconds: 0 };
     form.innerHTML = `<div class="settings-form-head"><div><p>当前通道</p><h2>${channels[channelIndex]}</h2></div><span>单通道新增或更新</span></div>
         <div class="settings-field-grid">${parameterRows.map(([name, unit, field, step]) => `
-            <label class="settings-field"><span>${name}</span><div><input type="number" min="${field === "pressureIntervalMpa" ? 1 : step}" step="${step}" data-field="${field}" aria-label="${channels[channelIndex]}${name}" value="${point[field] ?? defaults[field]}" required><small>${unit}</small></div></label>`).join("")}</div>`;
+            <label class="settings-field"><span>${name}</span><div><input type="number" min="${field === "pressureIntervalMpa" ? 1 : step}" step="${step}" data-field="${field}" aria-label="${channels[channelIndex]}${name}" value="${field === "maxDisplacement" ? mmToSi(point[field] ?? defaults[field]) : point[field] ?? defaults[field]}" required><small>${unit}</small></div></label>`).join("")}</div>`;
     const canEdit = sessionContext?.roles.some(role => role === "ADMIN" || role === "ENGINEER");
     qa("input", form).forEach(input => input.disabled = !canEdit);
 }
@@ -179,6 +182,11 @@ async function saveSettingsConfig() {
             showSettingsNotice("error", `${channel}${name}必须大于 0。`);
             return;
         }
+        if (field === "maxDisplacement" && !Number.isInteger(value)) {
+            input.focus();
+            showSettingsNotice("error", `${channel}自动目标位移必须是整数丝。`);
+            return;
+        }
         if (field === "quickMotorRpm" && (!Number.isInteger(value) || value > 2147483647)) {
             input.focus();
             showSettingsNotice("error", `${channel}快顶快泄速度必须是有效的正整数。`);
@@ -189,7 +197,7 @@ async function saveSettingsConfig() {
             showSettingsNotice("error", `${channel}压力间隔必须是 1～32767 MPa 的整数。`);
             return;
         }
-        point[field] = value;
+        point[field] = field === "maxDisplacement" ? siToMm(value) : value;
     }
     settingsSaving = true;
     saveButton.disabled = true;
@@ -360,7 +368,7 @@ async function pollRealtimeSnapshot(subscriptionKey) {
 }
 
 function renderRealtime(snapshot) {
-    q('[data-reading="displacement"]').textContent = Number(snapshot.displacementMm).toFixed(2);
+    q('[data-reading="displacement"]').textContent = String(mmToSi(snapshot.displacementMm));
     q('[data-reading="rpm"]').textContent = String(snapshot.motorRpm);
     q('[data-reading="force"]').textContent = Number(snapshot.forceKn).toFixed(1);
     q("#simulatorStatus").innerHTML = "<i></i>实时数据推送中";
@@ -845,15 +853,15 @@ function bindTaskSearch() {
 }
 
 function renderSampleTable(page) {
-    const rows = samples.map(row => `<tr><td>${row[0]}</td><td>${row[2].toFixed(2)}</td><td>${row[1].toFixed(1)}</td><td>${row[4].toFixed(2)}</td><td>${row[3].toFixed(1)}</td></tr>`).join("");
+    const rows = samples.map(row => `<tr><td>${row[0]}</td><td>${mmToSi(row[2])}</td><td>${row[1].toFixed(1)}</td><td>${mmToSi(row[4])}</td><td>${row[3].toFixed(1)}</td></tr>`).join("");
     q(page.bodySelector).innerHTML = rows;
 }
 
 function exportCurveCsv() {
     if (!currentCurveRun || samples.length === 0) return;
-    const rows = samples.map(row => [row[0], row[2].toFixed(2), row[1].toFixed(1),
-        row[4].toFixed(2), row[3].toFixed(1)].join(","));
-    const csv = ["序号,上升位移(mm),上升力(kN),下降位移(mm),下降力(kN)", ...rows].join("\r\n");
+    const rows = samples.map(row => [row[0], mmToSi(row[2]), row[1].toFixed(1),
+        mmToSi(row[4]), row[3].toFixed(1)].join(","));
+    const csv = ["序号,上升位移(丝),上升力(kN),下降位移(丝),下降力(kN)", ...rows].join("\r\n");
     const url = URL.createObjectURL(new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -1003,11 +1011,12 @@ function createCurveChart(container) {
         label.textContent = String(i * 20);
         svg.append(label);
     }
-    for (let i = 0; i <= 8; i++) {
-        const y = plot.top + i * plot.height / 8;
+    const yTicks = Math.min(8, Math.round(maxY * 100));
+    for (let i = 0; i <= yTicks; i++) {
+        const y = plot.top + i * plot.height / yTicks;
         grid.append(svgElement("line", { x1: plot.left, y1: y, x2: plot.left + plot.width, y2: y }));
         const label = svgElement("text", { x: plot.left - 10, y: y + 4, "text-anchor": "end", fill: "#6b7c8f", "font-size": "11" });
-        label.textContent = (maxY - i * maxY / 8).toFixed(2);
+        label.textContent = String(mmToSi(maxY - i * maxY / yTicks));
         svg.append(label);
     }
     svg.append(grid);
@@ -1017,7 +1026,7 @@ function createCurveChart(container) {
     xTitle.textContent = "顶升力 / kN";
     svg.append(xTitle);
     const yTitle = svgElement("text", { x: 18, y: 16, fill: "#334e68", "font-size": "12" });
-    yTitle.textContent = "位移 / mm";
+    yTitle.textContent = "位移 / 丝";
     svg.append(yTitle);
 
     const curveLayer = svgElement("g");
@@ -1098,7 +1107,7 @@ function createCurveChart(container) {
         displacementInput.disabled = !selected || selected.index === 0;
         q('button[type="submit"]', editor).disabled = !selected;
         forceInput.value = selected ? state[selected.kind][selected.index][0].toFixed(2) : "";
-        displacementInput.value = selected ? state[selected.kind][selected.index][1].toFixed(2) : "";
+        displacementInput.value = selected ? String(mmToSi(state[selected.kind][selected.index][1])) : "";
         const error = q("[data-endpoint-error]", editor);
         error.hidden = true;
         error.textContent = "";
@@ -1134,7 +1143,7 @@ function createCurveChart(container) {
         handles.forEach(({ kind, index, handle }) => {
             handle.setAttribute("cx", xPixel(state[kind][index][0]));
             handle.setAttribute("cy", yPixel(state[kind][index][1]));
-            handle.setAttribute("aria-description", `${state[kind][index][0].toFixed(2)} kN, ${state[kind][index][1].toFixed(2)} mm`);
+            handle.setAttribute("aria-description", `${state[kind][index][0].toFixed(2)} kN, ${mmToSi(state[kind][index][1])} 丝`);
         });
         renderEditor();
         const panel = container.closest(".chart-panel");
@@ -1234,7 +1243,7 @@ function renderMeasuredResult(result) {
         q("#adjustmentCoefficientResult").value = Number(result.adjustmentCoefficient).toFixed(4);
     }
     q("#adjustmentAmountResult").textContent = result.adjustmentAmountMm == null
-            ? "待确认" : Number(result.adjustmentAmountMm).toFixed(2);
+            ? "待确认" : String(mmToSi(result.adjustmentAmountMm));
 }
 
 async function loadCurrentResult() {
@@ -1729,7 +1738,7 @@ function setupAuthenticatedActions() {
             selectedChannelState().mode === "AUTO" ? "AUTO_DISCONNECT" : "AUTO_CONNECT")
             .catch(showControlError));
     q("#zeroDisplacementButton").addEventListener("click", () => sendControlCommand("ZERO_DISPLACEMENT")
-            .then(() => q('[data-reading="displacement"]').textContent = "0.00")
+            .then(() => q('[data-reading="displacement"]').textContent = "0")
             .catch(showControlError));
     q("#manualStartButton").addEventListener("click", () => sendControlCommand("MANUAL_ENABLE")
             .catch(showControlError));

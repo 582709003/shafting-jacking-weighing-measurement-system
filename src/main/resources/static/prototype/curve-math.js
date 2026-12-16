@@ -34,6 +34,7 @@
         const [force, displacement] = point;
         const factor = shiftKey ? 10 : 1;
         const forceDelta = key === "ArrowRight" ? 0.1 * factor : key === "ArrowLeft" ? -0.1 * factor : 0;
+        // 曲线内部仍用 mm；0.01 mm 对应页面的一丝。
         const displacementDelta = index === 0 ? 0
                 : key === "ArrowUp" ? 0.01 * factor : key === "ArrowDown" ? -0.01 * factor : 0;
         return [Math.round(Math.max(0, Math.min(200, force + forceDelta)) * 100) / 100,
@@ -43,14 +44,15 @@
     function parseEndpoint(forceInput, displacementInput, index, maxY) {
         const validDecimal = value => /^\d+(?:\.\d{1,2})?$/.test(String(value).trim());
         const force = Number(forceInput);
-        const displacement = Number(displacementInput);
+        const displacementSi = Number(displacementInput);
+        const validSi = /^\d+$/.test(String(displacementInput).trim());
         if (!validDecimal(forceInput) || force > 200) throw new Error("顶升力请输入 0～200 kN，最多两位小数");
-        if (!validDecimal(displacementInput) || (index === 0 ? displacement !== 0
-                : displacement < 0.01 || displacement > maxY)) {
-            throw new Error(index === 0 ? "下端点位移必须为 0 mm"
-                    : `上端点位移请输入 0.01～${maxY.toFixed(2)} mm，最多两位小数`);
+        if (!validSi || (index === 0 ? displacementSi !== 0
+                : displacementSi < 1 || displacementSi > Math.round(maxY * 100))) {
+            throw new Error(index === 0 ? "下端点位移必须为 0 丝"
+                    : `上端点位移请输入 1～${Math.round(maxY * 100)} 丝的整数`);
         }
-        return [force, displacement];
+        return [force, displacementSi / 100];
     }
 
     function lineIntercept(points) {
